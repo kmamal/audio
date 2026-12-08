@@ -245,4 +245,12 @@ class Convolution {
 	}
 }
 
-module.exports = { planStages, buildKernelParts, buildKernelSet, normalizationScale, Kernel, Input, Convolution }
+module.exports = {
+	planStages,
+	buildKernelParts,
+	buildKernelSet,
+	normalizationScale,
+	Kernel,
+	Input,
+	Convolution,
+}

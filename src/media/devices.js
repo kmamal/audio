@@ -1,4 +1,4 @@
-const { MediaStream, MediaStreamTrack } = require('./stream')
+const { MediaStream, MediaStreamTrack } = require('@kmamal/media-elements')
 const { notFoundError, notSupportedError, abortError } = require('../errors')
 const { defineEventHandlers, queueTask } = require('../events')
 const { makeChannels, resizeChannels, zeroChannels } = require('../mixing')
@@ -46,11 +46,7 @@ class RecordingSource {
 		try { stream.close() }
 		catch {}
 		for (const track of this._tracks) {
-			if (track.readyState === 'live') {
-				track._readyState = 'ended'
-				track.dispatchEvent(new Event('ended'))
-				notify(track, 'ended')
-			}
+			if (track._end()) { notify(track, 'ended') }
 		}
 	}
 
@@ -240,4 +236,8 @@ const getMediaDevices = () => {
 	return mediaDevices
 }
 
-module.exports = { MediaDevices, getMediaDevices, RecordingSource }
+module.exports = {
+	MediaDevices,
+	getMediaDevices,
+	RecordingSource,
+}

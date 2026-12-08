@@ -9,6 +9,7 @@ const { sharedFloat32 } = require('../remote/shared')
 
 const SIZES = [ 256, 512, 1024, 2048, 4096, 8192, 16384 ]
 
+// Shared memory so the round trip to the render worker does not copy the event buffers.
 const sharedBuffer = (count, length, sampleRate) => AudioBuffer._fromChannels(Array.from({ length: count }, () => sharedFloat32(length)), sampleRate)
 
 class AudioProcessingEvent extends Event {
@@ -181,4 +182,7 @@ class ScriptProcessorNode extends AudioNode {
 
 defineEventHandlers(ScriptProcessorNode.prototype, [ 'audioprocess' ])
 
-module.exports = { ScriptProcessorNode, AudioProcessingEvent }
+module.exports = {
+	ScriptProcessorNode,
+	AudioProcessingEvent,
+}

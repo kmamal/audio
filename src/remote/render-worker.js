@@ -7,6 +7,7 @@ const api = require('../api')
 const { SINK_DEVICE, CAPTURE, TWIN } = require('../context/audio-context')
 const { PROCESSOR_PORT, loadModule, snapshotRegistry, setRemoteFetch } = require('../worklet')
 const { RecordingSource } = require('../media/devices')
+const { ELEMENT_FEED } = require('../nodes/media-nodes')
 const { setSink } = require('./notify')
 const { REF, walk } = require('./tree')
 
@@ -82,7 +83,7 @@ const factories = {
 		return track
 	},
 	RecordingSource: ([ options ]) => new RecordingSource(options),
-	HTMLMediaElement: ([ state ]) => api.HTMLMediaElement._twin(state),
+	MediaElementAudioSourceNode: ([ context, feed ]) => new api.MediaElementAudioSourceNode(context, { [ELEMENT_FEED]: feed }),
 }
 
 const create = (op) => {

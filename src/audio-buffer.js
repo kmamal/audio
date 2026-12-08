@@ -126,4 +126,7 @@ class AudioBuffer {
 	}
 }
 
-module.exports = { AudioBuffer, checkSampleRate }
+module.exports = {
+	AudioBuffer,
+	checkSampleRate,
+}

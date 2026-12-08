@@ -47,6 +47,7 @@ const offlineChunkFrames = (chunkSize, length, committed, quantum) => {
 	return length === null ? frames : Math.min(frames, length - committed)
 }
 
+// Always renders in-process, never on the render worker, because ScriptProcessorNode and main-thread registerProcessor() need it.
 class OfflineAudioContext extends BaseAudioContext {
 	constructor (...args) {
 		const { numberOfChannels, length, sampleRate, renderSizeHint } = parseOfflineArgs(args)
@@ -94,7 +95,9 @@ class OfflineAudioContext extends BaseAudioContext {
 				this._jobs.shift()
 				this._rendering = false
 				job.resolve(buffer)
+				if (job.finish !== undefined) { job.finish() }
 				if (this._closing === null && this._length !== null && this._frame >= this._length) {
+					this._closeFeeds()
 					this._setState('closed')
 					if (job.complete) { this.dispatchEvent(new OfflineAudioCompletionEvent('complete', { renderedBuffer: buffer })) }
 				}
@@ -104,6 +107,7 @@ class OfflineAudioContext extends BaseAudioContext {
 				this._jobs.shift()
 				this._rendering = false
 				job.reject(error)
+				if (job.finish !== undefined) { job.finish() }
 				this._drain()
 			},
 		)
@@ -129,6 +133,11 @@ class OfflineAudioContext extends BaseAudioContext {
 				this._resume = null
 				if (this._closing !== null) { throw abortError("the OfflineAudioContext was closed") }
 				this._setState('running')
+			}
+
+			if (this._feedSources.size > 0) {
+				for (const source of this._feedSources) { await source.ready(quantum) }
+				if (this._closing !== null) { throw abortError("the OfflineAudioContext was closed") }
 			}
 
 			const frame = this._frame
@@ -181,17 +190,13 @@ class OfflineAudioContext extends BaseAudioContext {
 		this._suspensions.clear()
 
 		const finish = () => {
+			this._closeFeeds()
 			this._setState('closed')
 			this._closing()
 		}
 
 		if (this._rendering) {
-			const job = this._jobs[0]
-			const { reject } = job
-			job.reject = (error) => {
-				reject(error)
-				finish()
-			}
+			this._jobs[0].finish = finish
 			if (this._resume !== null) { this._resume() }
 		}
 		else {
@@ -204,4 +209,9 @@ class OfflineAudioContext extends BaseAudioContext {
 
 defineEventHandlers(OfflineAudioContext.prototype, [ 'complete' ])
 
-module.exports = { OfflineAudioContext, OfflineAudioCompletionEvent, parseOfflineArgs, offlineChunkFrames }
+module.exports = {
+	OfflineAudioContext,
+	OfflineAudioCompletionEvent,
+	parseOfflineArgs,
+	offlineChunkFrames,
+}

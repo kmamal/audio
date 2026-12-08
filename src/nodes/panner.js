@@ -376,6 +376,7 @@ class PannerNode extends AudioNode {
 			return
 		}
 
+		// The per-sample acos, cos and sin here are what remains of the cost of a ramped position; Chromium pays the same for a-rate automation.
 		for (let i = 0; i < N; i++) {
 			this._geometry(own, listener.values, i, geo)
 			this._equalPowerGains(geo.azimuth, geo.gain, input.length, gains)

@@ -2,9 +2,11 @@ const Path = require('node:path')
 const { Worker } = require('node:worker_threads')
 const { useWorkers, getFetch } = require('../config')
 const { REF, walk } = require('./tree')
+const { snapshot, hasSnapshot, onRemote } = require('./snapshots')
 
 const PASS_THROUGH = [ Date, RegExp, Map, Set, Error, Blob ]
 
+// An explicit execArgv keeps the worker from inheriting --import preloads (e.g. three's e2e inject.js, which loads @kmamal/sdl).
 const WORKER_ARGV = [ '--experimental-vm-modules', '--disable-warning=ExperimentalWarning' ]
 
 let nextId = 1
@@ -86,8 +88,8 @@ class Client {
 
 	ref (object) {
 		if (this.owns(object)) { return object._rid }
-		if (typeof object._snapshot !== 'function') { return null }
-		const { cls, args } = object._snapshot()
+		if (!hasSnapshot(object)) { return null }
+		const { cls, args } = snapshot(object)
 		const transfer = []
 		const encoded = this._encode(args, transfer)
 		const id = this._register(object)
@@ -170,7 +172,7 @@ class Client {
 			return
 		}
 		const object = this._objects.get(message.id)?.deref()
-		object?._onRemote(message.type, message.data)
+		if (object !== undefined) { onRemote(object, message.type, message.data) }
 	}
 
 	_answer ({ hostRequest: id, type, payload }) {
@@ -216,7 +218,7 @@ class Client {
 			for (const key of Object.keys(value)) { out[key] = this._encode(value[key], transfer, copyShared) }
 			return out
 		}
-		if (this.owns(value) || typeof value._snapshot === 'function') {
+		if (this.owns(value) || hasSnapshot(value)) {
 			const id = this.ref(value)
 			return id === null ? null : { [REF]: id }
 		}
@@ -240,4 +242,8 @@ const created = (context, object, cls, args, extra, options) => {
 	if (remote) { remote.created(object, cls, args, extra, options) }
 }
 
-module.exports = { getClient, currentClient, created }
+module.exports = {
+	getClient,
+	currentClient,
+	created,
+}

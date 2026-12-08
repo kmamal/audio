@@ -4,7 +4,6 @@ const { NullSink } = require('../sink/null')
 const { CaptureSink } = require('../sink/capture')
 const { invalidStateError, notFoundError, checkFinite } = require('../errors')
 const { defineEventHandlers, queueTask } = require('../events')
-const { mixAdd, makeChannels, resizeChannels } = require('../mixing')
 const { getClient, created } = require('../remote/client')
 const { notify, forwarding, remoteSide } = require('../remote/notify')
 const { loadHostSDL, preferredSampleRate } = require('../sdl')
@@ -91,8 +90,6 @@ class AudioContext extends BaseAudioContext {
 		this._lastPump = 0
 		this._sink = null
 		this._timer = null
-		this._elements = new Set()
-		this._elementMix = makeChannels(2)
 		this._interleaved = null
 
 		this._capture = options[CAPTURE] ?? null
@@ -361,15 +358,7 @@ class AudioContext extends BaseAudioContext {
 		if (running) { this._sink.play() }
 	}
 
-	_attachElement (element) {
-		this._elements.add(element)
-		this._remote?.send(this, '_attachElement', [ element ])
-	}
-
-	_detachElement (element) {
-		this._elements.delete(element)
-		this._remote?.send(this, '_detachElement', [ element ])
-	}
+	_feedLatency () { return this.outputLatency }
 
 	_pump () {
 		const sink = this._sink
@@ -413,17 +402,6 @@ class AudioContext extends BaseAudioContext {
 		if (this._timer === null || this._lastPump === 0) { return }
 		const interval = this._sink?.drivesPump ? FALLBACK_INTERVAL : PUMP_INTERVAL
 		if (performance.now() - this._lastPump > 2 * interval) { this._pump() }
-	}
-
-	_renderBlock () {
-		const output = super._renderBlock()
-		if (this._elements.size === 0) { return output }
-
-		const mix = resizeChannels(this._elementMix, output.length)
-		this._elementMix = mix
-		for (let c = 0; c < output.length; c++) { mix[c].set(output[c]) }
-		for (const element of this._elements) { mixAdd(mix, element._render(this), 'speakers') }
-		return mix
 	}
 
 	_interleave (channels, count) {
@@ -499,10 +477,16 @@ class AudioContext extends BaseAudioContext {
 			this._sink.close()
 			this._sink = null
 		}
+		this._closeFeeds()
 		return this._settle(() => { this._setState('closed') })
 	}
 }
 
 defineEventHandlers(AudioContext.prototype, [ 'sinkchange', 'error' ])
 
-module.exports = { AudioContext, SINK_DEVICE, CAPTURE, TWIN }
+module.exports = {
+	AudioContext,
+	SINK_DEVICE,
+	CAPTURE,
+	TWIN,
+}

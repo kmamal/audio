@@ -3,13 +3,15 @@ const { AudioBuffer, checkSampleRate } = require('../audio-buffer')
 const { AudioListener } = require('../audio-listener')
 const { PeriodicWave } = require('../periodic-wave')
 const { AudioWorklet } = require('../worklet')
-const { decode } = require('../remote/decoder')
+const { decode } = require('../decode')
 const { sharedFloat64 } = require('../remote/shared')
 const { CLOCK_SLOTS } = require('./clock')
 const { HRTFDatabase } = require('../dsp/hrtf')
 const { encodingError, indexSizeError, notSupportedError, toUnsignedLong } = require('../errors')
 const { defineEventHandlers, queueTask } = require('../events')
 const { releasePorts } = require('../port')
+const { mixAdd, resizeChannels } = require('../mixing')
+const { FeedSource } = require('../media/feed-source')
 
 const { AudioDestinationNode } = require('../nodes/destination')
 const { GainNode } = require('../nodes/gain')
@@ -58,6 +60,9 @@ class BaseAudioContext extends EventTarget {
 		this._sharedHRTF = false
 		this._sharedWaves = null
 		this._ports = new Set()
+		this._feedSources = new Set()
+		this._players = new Map()
+		this._playerMix = []
 
 		this._destination = new AudioDestinationNode(this, destination)
 		this._listener = new AudioListener(this)
@@ -184,7 +189,45 @@ class BaseAudioContext extends EventTarget {
 		for (let i = 0; i < deferred.length; i++) { deferred[i]._deferredProcess() }
 		deferred.length = 0
 		this._frame += this._quantum
-		return output
+		if (this._players.size === 0) { return output }
+
+		const mix = resizeChannels(this._playerMix, output.length, this._quantum)
+		this._playerMix = mix
+		for (let c = 0; c < output.length; c++) { mix[c].set(output[c]) }
+		for (const source of this._players.values()) { mixAdd(mix, source.render(this), 'speakers') }
+		return mix
+	}
+
+	_feedLatency () { return 0 }
+
+	_playFeed (feed, id) {
+		if (this._players.has(id)) { return }
+		if (this._remote !== null) {
+			this._players.set(id, null)
+			this._remote.send(this, '_playFeed', [ feed, id ])
+			return
+		}
+		const source = new FeedSource(feed, this)
+		this._players.set(id, source)
+		this._feedSources.add(source)
+	}
+
+	_stopFeed (id) {
+		if (!this._players.has(id)) { return }
+		const source = this._players.get(id)
+		this._players.delete(id)
+		if (this._remote !== null) {
+			this._remote.send(this, '_stopFeed', [ id ])
+			return
+		}
+		this._feedSources.delete(source)
+		source.close()
+	}
+
+	_closeFeeds () {
+		for (const source of this._feedSources) { source.close() }
+		this._feedSources.clear()
+		this._players.clear()
 	}
 
 	createBuffer (numberOfChannels, length, sampleRate) {
@@ -229,7 +272,7 @@ class BaseAudioContext extends EventTarget {
 
 			let decoded
 			try {
-				decoded = await decode(new Uint8Array(audioData), this._sampleRate, { transfer: true, detach: true })
+				decoded = await decode(new Uint8Array(audioData), this._sampleRate, { detach: true })
 			}
 			catch (error) {
 				throw encodingError(error.message)

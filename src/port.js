@@ -14,4 +14,7 @@ const releasePorts = (context) => {
 	context._ports.clear()
 }
 
-module.exports = { detachPort, releasePorts }
+module.exports = {
+	detachPort,
+	releasePorts,
+}

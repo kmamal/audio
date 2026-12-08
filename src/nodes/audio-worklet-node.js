@@ -296,4 +296,7 @@ class AudioWorkletNode extends AudioNode {
 
 defineEventHandlers(AudioWorkletNode.prototype, [ 'processorerror' ])
 
-module.exports = { AudioWorkletNode, AudioParamMap }
+module.exports = {
+	AudioWorkletNode,
+	AudioParamMap,
+}

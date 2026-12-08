@@ -1,74 +1,114 @@
+const { MediaStream, MediaStreamTrack } = require('@kmamal/media-elements')
 const { AudioNode } = require('../audio-node')
 const { invalidStateError } = require('../errors')
 const { applyChannelOptions, checkOptions } = require('./options')
-const { copyChannel } = require('../mixing')
-const { MediaStream, MediaStreamTrack } = require('../media/stream')
+const { copyChannel, makeChannels, zeroChannels } = require('../mixing')
 const { created } = require('../remote/client')
+const { FeedSource } = require('../media/feed-source')
+const { checkFree, takeFeed } = require('../media/feeds')
+
+const ELEMENT_FEED = Symbol('elementFeed')
 
 class MediaElementAudioSourceNode extends AudioNode {
 	constructor (context, rawOptions) {
 		const options = checkOptions(rawOptions, 'MediaElementAudioSourceNode')
 		const element = options.mediaElement
-		if (!element || typeof element._attachSource !== 'function') { throw new TypeError("mediaElement must be an HTMLMediaElement") }
-		if (element._captured) { throw invalidStateError("the media element is already connected to a MediaElementAudioSourceNode") }
+		let feed = options[ELEMENT_FEED]
+		if (feed === undefined) {
+			if (!element || typeof element.captureStream !== 'function') { throw new TypeError("mediaElement must be an HTMLMediaElement") }
+			const [ track ] = element.captureStream().getAudioTracks()
+			feed = { feed: track.feed, control: track.control }
+			checkFree(feed.feed)
+		}
 		super(context, { numberOfInputs: 0, numberOfOutputs: 1 })
-		this._element = element
-		element._attachSource(this)
-		created(context, this, 'MediaElementAudioSourceNode', [ context, rawOptions ])
+		this._element = element ?? null
+		if (options[ELEMENT_FEED] === undefined) { takeFeed(feed.feed) }
+		this._source = null
+		if (context._remote === null) {
+			this._source = new FeedSource(feed, context)
+			context._feedSources.add(this._source)
+		}
+		created(context, this, 'MediaElementAudioSourceNode', [ context, feed ])
 	}
 
 	get mediaElement () { return this._element }
 
-	_computeActive () { return !this._element._paused }
+	_computeActive () { return true }
 
 	_process () {
-		const channels = this._element._render(this._context)
+		const channels = this._source.render(this._context)
 		const out = this._setOutputChannels(0, channels.length)
 		for (let c = 0; c < channels.length; c++) { copyChannel(out[c], channels[c]) }
 	}
 }
 
-class MediaStreamAudioSourceNode extends AudioNode {
+class TrackSourceNode extends AudioNode {
+	constructor (context, track) {
+		if (track.feed !== null) { checkFree(track.feed) }
+		super(context, { numberOfInputs: 0, numberOfOutputs: 1 })
+		this._track = track
+		this._source = null
+		this._silence = makeChannels(1)
+		if (track.feed === null) { return }
+		takeFeed(track.feed)
+		if (context._remote === null) {
+			this._source = new FeedSource(track, context)
+			context._feedSources.add(this._source)
+		}
+	}
+
+	_computeActive () {
+		if (this._track.feed !== null) { return true }
+		return this._track.readyState === 'live' && this._track.enabled
+	}
+
+	_trackChannels () {
+		const context = this._context
+		const track = this._track
+		const channels = this._source?.render(context)
+		if (track.readyState === 'live' && track.enabled) {
+			if (channels !== undefined) { return channels }
+			if (track._source !== null) { return track._source._renderTrack(context, track) }
+		}
+		if (this._silence[0].length !== context._quantum) { this._silence = makeChannels(1, context._quantum) }
+		zeroChannels(this._silence)
+		return this._silence
+	}
+
+	_process () {
+		const channels = this._trackChannels()
+		const out = this._setOutputChannels(0, channels.length)
+		for (let c = 0; c < channels.length; c++) { copyChannel(out[c], channels[c]) }
+	}
+}
+
+const firstAudioTrack = (stream) => {
+	if (!(stream instanceof MediaStream)) { throw new TypeError("mediaStream must be a MediaStream") }
+	const tracks = stream.getAudioTracks()
+	if (tracks.length === 0) { throw invalidStateError("the MediaStream has no audio tracks") }
+	return tracks.slice().sort((a, b) => a.id < b.id ? -1 : 1)[0]
+}
+
+class MediaStreamAudioSourceNode extends TrackSourceNode {
 	constructor (context, rawOptions) {
 		const options = checkOptions(rawOptions, 'MediaStreamAudioSourceNode')
 		const stream = options.mediaStream
-		if (!(stream instanceof MediaStream)) { throw new TypeError("mediaStream must be a MediaStream") }
-		const tracks = stream.getAudioTracks()
-		if (tracks.length === 0) { throw invalidStateError("the MediaStream has no audio tracks") }
-		super(context, { numberOfInputs: 0, numberOfOutputs: 1 })
+		super(context, firstAudioTrack(stream))
 		this._stream = stream
-		this._track = tracks.slice().sort((a, b) => a.id < b.id ? -1 : 1)[0]
 		created(context, this, 'MediaStreamAudioSourceNode', [ context, rawOptions ])
 	}
 
 	get mediaStream () { return this._stream }
-
-	_computeActive () { return this._track.readyState === 'live' && this._track.enabled }
-
-	_process () {
-		const channels = this._track._render(this._context)
-		const out = this._setOutputChannels(0, channels.length)
-		for (let c = 0; c < channels.length; c++) { copyChannel(out[c], channels[c]) }
-	}
 }
 
-class MediaStreamTrackAudioSourceNode extends AudioNode {
+class MediaStreamTrackAudioSourceNode extends TrackSourceNode {
 	constructor (context, rawOptions) {
 		const options = checkOptions(rawOptions, 'MediaStreamTrackAudioSourceNode')
 		const track = options.mediaStreamTrack
 		if (!(track instanceof MediaStreamTrack)) { throw new TypeError("mediaStreamTrack must be a MediaStreamTrack") }
 		if (track.kind !== 'audio') { throw invalidStateError("the MediaStreamTrack is not an audio track") }
-		super(context, { numberOfInputs: 0, numberOfOutputs: 1 })
-		this._track = track
+		super(context, track)
 		created(context, this, 'MediaStreamTrackAudioSourceNode', [ context, rawOptions ])
-	}
-
-	_computeActive () { return this._track.readyState === 'live' && this._track.enabled }
-
-	_process () {
-		const channels = this._track._render(this._context)
-		const out = this._setOutputChannels(0, channels.length)
-		for (let c = 0; c < channels.length; c++) { copyChannel(out[c], channels[c]) }
 	}
 }
 
@@ -118,6 +158,7 @@ class MediaStreamAudioDestinationNode extends AudioNode {
 }
 
 module.exports = {
+	ELEMENT_FEED,
 	MediaElementAudioSourceNode,
 	MediaStreamAudioSourceNode,
 	MediaStreamTrackAudioSourceNode,

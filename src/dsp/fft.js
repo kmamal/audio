@@ -155,4 +155,10 @@ const irfft = (inRe, inIm, output) => {
 	}
 }
 
-module.exports = { fft, ifft, rfft, irfft, isPowerOfTwo }
+module.exports = {
+	fft,
+	ifft,
+	rfft,
+	irfft,
+	isPowerOfTwo,
+}

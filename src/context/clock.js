@@ -12,4 +12,7 @@ const CLOCK = {
 
 const CLOCK_SLOTS = 8
 
-module.exports = { CLOCK, CLOCK_SLOTS }
+module.exports = {
+	CLOCK,
+	CLOCK_SLOTS,
+}

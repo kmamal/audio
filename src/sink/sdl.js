@@ -82,4 +82,7 @@ class SDLSink {
 	}
 }
 
-module.exports = { SDLSink, findDevice }
+module.exports = {
+	SDLSink,
+	findDevice,
+}

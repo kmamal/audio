@@ -71,4 +71,7 @@ class AudioRenderCapacity extends EventTarget {
 
 defineEventHandlers(AudioRenderCapacity.prototype, [ 'update' ])
 
-module.exports = { AudioRenderCapacity, AudioRenderCapacityEvent }
+module.exports = {
+	AudioRenderCapacity,
+	AudioRenderCapacityEvent,
+}

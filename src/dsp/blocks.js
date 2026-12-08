@@ -1,6 +1,6 @@
 const { RENDER_QUANTUM: BLOCK } = require('../constants')
 
-const gcd = (a, b) => (b === 0 ? a : gcd(b, a % b))
+const gcd = (a, b) => b === 0 ? a : gcd(b, a % b)
 
 class BlockAdapter {
 	constructor (quantum) {
@@ -61,4 +61,7 @@ class BlockAdapter {
 	}
 }
 
-module.exports = { BlockAdapter, BLOCK }
+module.exports = {
+	BlockAdapter,
+	BLOCK,
+}

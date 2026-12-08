@@ -13,4 +13,7 @@ const setDefaultContext = (context) => {
 	defaultContext = context
 }
 
-module.exports = { getDefaultContext, setDefaultContext }
+module.exports = {
+	getDefaultContext,
+	setDefaultContext,
+}

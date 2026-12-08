@@ -94,4 +94,9 @@ const guarded = (callback) => () => {
 	catch (error) { reportException(error) }
 }
 
-module.exports = { WorkletMessagePort, wrapPort, reportException, guarded }
+module.exports = {
+	WorkletMessagePort,
+	wrapPort,
+	reportException,
+	guarded,
+}

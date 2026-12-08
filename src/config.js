@@ -25,13 +25,17 @@ const decodePath = (location) => {
 	catch { return location }
 }
 
+const defaultResolve = (src) => {
+	const location = String(src)
+	if (REMOTE.test(location)) { return null }
+	if (location.startsWith('file:')) { return fileURLToPath(location) }
+	return Path.resolve(decodePath(location))
+}
+
 const defaultFetch = async (url, init) => {
 	const location = String(url)
-	if (REMOTE.test(location)) { return nativeFetch(location, init) }
-
-	let filePath
-	if (location.startsWith('file:')) { filePath = fileURLToPath(location) }
-	else { filePath = Path.resolve(decodePath(location)) }
+	const filePath = defaultResolve(location)
+	if (filePath === null) { return nativeFetch(location, init) }
 
 	try {
 		const buffer = await Fs.readFile(filePath)
@@ -45,6 +49,7 @@ const defaultFetch = async (url, init) => {
 
 const config = {
 	fetch: null,
+	resolve: null,
 	workers: isMainThread,
 }
 
@@ -52,6 +57,10 @@ const configure = (options = {}) => {
 	if (options.fetch !== undefined) {
 		if (options.fetch !== null && typeof options.fetch !== 'function') { throw new TypeError("fetch must be a function or null") }
 		config.fetch = options.fetch
+	}
+	if (options.resolve !== undefined) {
+		if (options.resolve !== null && typeof options.resolve !== 'function') { throw new TypeError("resolve must be a function or null") }
+		config.resolve = options.resolve
 	}
 	if (options.workers !== undefined) {
 		if (typeof options.workers !== 'boolean') { throw new TypeError("workers must be a boolean") }
@@ -61,6 +70,16 @@ const configure = (options = {}) => {
 
 const getFetch = () => config.fetch ?? defaultFetch
 
+const getResolve = () => config.resolve ?? defaultResolve
+
 const useWorkers = () => config.workers
 
-module.exports = { configure, getFetch, defaultFetch, useWorkers, decodePath }
+module.exports = {
+	configure,
+	getFetch,
+	getResolve,
+	defaultFetch,
+	defaultResolve,
+	useWorkers,
+	decodePath,
+}

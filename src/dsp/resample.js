@@ -1,6 +1,3 @@
-
-const { MAX_BUFFER_LENGTH } = require('../constants')
-
 const HALF_TAPS = 16
 const TAPS = HALF_TAPS * 2
 const PHASES = 256
@@ -68,12 +65,4 @@ const resampleChannel = (source, from, to) => {
 	return out
 }
 
-const resample = (channelData, from, to) => {
-	if (from === to) { return channelData }
-	if (channelData.length > 0 && Math.round(channelData[0].length * to / from) > MAX_BUFFER_LENGTH) {
-		throw new Error(`the resampled length exceeds the maximum AudioBuffer length of ${MAX_BUFFER_LENGTH}`)
-	}
-	return channelData.map((channel) => resampleChannel(channel, from, to))
-}
-
-module.exports = { resample, resampleChannel }
+module.exports = { resampleChannel }

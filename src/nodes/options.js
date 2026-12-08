@@ -27,4 +27,11 @@ const checkOptions = (options, what) => {
 	return options
 }
 
-module.exports = { applyChannelOptions, applyParamOptions, checkOptions, checkContext, COUNT_MODES, INTERPRETATIONS }
+module.exports = {
+	applyChannelOptions,
+	applyParamOptions,
+	checkOptions,
+	checkContext,
+	COUNT_MODES,
+	INTERPRETATIONS,
+}

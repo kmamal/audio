@@ -34,9 +34,9 @@ const {
 } = require('./nodes/media-nodes')
 const { AudioWorkletNode, AudioParamMap } = require('./nodes/audio-worklet-node')
 const { AudioWorklet, AudioWorkletProcessor, registerProcessor } = require('./worklet')
-const { MediaStream, MediaStreamTrack } = require('./media/stream')
+const { MediaStream, MediaStreamTrack } = require('@kmamal/media-elements')
 const { MediaDevices, getMediaDevices } = require('./media/devices')
-const { HTMLMediaElement, HTMLAudioElement, MediaError } = require('./media/element')
+const { HTMLMediaElement, HTMLAudioElement, HTMLVideoElement, MediaError, Audio, Video, playMediaStream } = require('./media/element')
 const { getDefaultContext, setDefaultContext } = require('./context/default')
 const { decodeAudio } = require('./decode')
 const { configure } = require('./config')
@@ -112,7 +112,10 @@ module.exports = {
 	MediaError,
 	HTMLMediaElement,
 	HTMLAudioElement,
-	Audio: HTMLAudioElement,
+	HTMLVideoElement,
+	Audio,
+	Video,
+	playMediaStream,
 	getMediaDevices,
 	getDefaultContext,
 	setDefaultContext,

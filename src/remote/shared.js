@@ -23,4 +23,10 @@ const ownChannels = (channels) => {
 	})
 }
 
-module.exports = { sharedFloat32, sharedFloat64, isShared, toShared, ownChannels }
+module.exports = {
+	sharedFloat32,
+	sharedFloat64,
+	isShared,
+	toShared,
+	ownChannels,
+}

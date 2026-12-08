@@ -1,3 +1,6 @@
+import { HTMLAudioElement, HTMLVideoElement } from '@kmamal/media-elements'
+import type { HTMLMediaElement, MediaElementOptions, MediaStream, MediaStreamTrack } from '@kmamal/media-elements'
+
 export type AudioContextState = 'suspended' | 'running' | 'closed'
 export type AudioContextLatencyCategory = 'balanced' | 'interactive' | 'playback'
 export type AudioSinkOptions = { type: 'none' }
@@ -9,7 +12,6 @@ export type OscillatorType = 'sine' | 'square' | 'sawtooth' | 'triangle' | 'cust
 export type OverSampleType = 'none' | '2x' | '4x'
 export type PanningModelType = 'equalpower' | 'HRTF'
 export type DistanceModelType = 'linear' | 'inverse' | 'exponential'
-export type MediaStreamTrackState = 'live' | 'ended'
 
 export type AudioContextRenderSizeCategory = 'default' | 'hardware'
 
@@ -556,51 +558,6 @@ export function registerProcessor(
 	},
 ): void
 
-export interface MediaTrackSettings {
-	deviceId?: string
-	channelCount?: number
-	[key: string]: any
-}
-
-export class MediaStreamTrack extends EventTarget {
-	constructor(init?: { kind?: string, label?: string, source?: any, settings?: MediaTrackSettings })
-	readonly contentHint: string
-	readonly id: string
-	readonly kind: string
-	readonly label: string
-	readonly muted: boolean
-	readonly readyState: MediaStreamTrackState
-	enabled: boolean
-	onended: ((this: MediaStreamTrack, event: Event) => any) | null
-	onmute: ((this: MediaStreamTrack, event: Event) => any) | null
-	onunmute: ((this: MediaStreamTrack, event: Event) => any) | null
-
-	applyConstraints(constraints?: any): Promise<void>
-	clone(): MediaStreamTrack
-	getCapabilities(): Record<string, any>
-	getConstraints(): Record<string, any>
-	getSettings(): MediaTrackSettings
-	stop(): void
-}
-
-export class MediaStream extends EventTarget {
-	constructor(init?: MediaStream | MediaStreamTrack[])
-	readonly active: boolean
-	readonly id: string
-	onaddtrack: ((this: MediaStream, event: Event) => any) | null
-	onremovetrack: ((this: MediaStream, event: Event) => any) | null
-	onactive: ((this: MediaStream, event: Event) => any) | null
-	oninactive: ((this: MediaStream, event: Event) => any) | null
-
-	addTrack(track: MediaStreamTrack): void
-	clone(): MediaStream
-	getAudioTracks(): MediaStreamTrack[]
-	getTrackById(trackId: string): MediaStreamTrack | null
-	getTracks(): MediaStreamTrack[]
-	getVideoTracks(): MediaStreamTrack[]
-	removeTrack(track: MediaStreamTrack): void
-}
-
 export interface MediaDeviceInfo {
 	readonly deviceId: string
 	readonly groupId: string
@@ -626,98 +583,18 @@ export class MediaDevices extends EventTarget {
 	getUserMedia(constraints?: MediaStreamConstraints): Promise<MediaStream>
 }
 
-export class MediaError {
-	static readonly MEDIA_ERR_ABORTED: 1
-	static readonly MEDIA_ERR_NETWORK: 2
-	static readonly MEDIA_ERR_DECODE: 3
-	static readonly MEDIA_ERR_SRC_NOT_SUPPORTED: 4
-	constructor(code: number, message?: string)
-	readonly code: number
-	readonly message: string
+export { MediaError, HTMLMediaElement, HTMLAudioElement, HTMLVideoElement, MediaStream, MediaStreamTrack } from '@kmamal/media-elements'
+export type { MediaElementOptions, MediaStreamTrackState, MediaTrackSettings } from '@kmamal/media-elements'
+
+export class Audio extends HTMLAudioElement {
+	constructor(src?: string, options?: MediaElementOptions)
 }
 
-type MediaElementHandler = ((this: HTMLMediaElement, event: Event) => any) | null
-
-export class HTMLMediaElement extends EventTarget {
-	static readonly HAVE_NOTHING: 0
-	static readonly HAVE_METADATA: 1
-	static readonly HAVE_CURRENT_DATA: 2
-	static readonly HAVE_FUTURE_DATA: 3
-	static readonly HAVE_ENOUGH_DATA: 4
-	static readonly NETWORK_EMPTY: 0
-	static readonly NETWORK_IDLE: 1
-	static readonly NETWORK_LOADING: 2
-	static readonly NETWORK_NO_SOURCE: 3
-	readonly HAVE_NOTHING: 0
-	readonly HAVE_METADATA: 1
-	readonly HAVE_CURRENT_DATA: 2
-	readonly HAVE_FUTURE_DATA: 3
-	readonly HAVE_ENOUGH_DATA: 4
-	readonly NETWORK_EMPTY: 0
-	readonly NETWORK_IDLE: 1
-	readonly NETWORK_LOADING: 2
-	readonly NETWORK_NO_SOURCE: 3
-
-	readonly buffered: { readonly length: number, start(index: number): number, end(index: number): number }
-	readonly seekable: { readonly length: number, start(index: number): number, end(index: number): number }
-	readonly played: { readonly length: number, start(index: number): number, end(index: number): number }
-	readonly currentSrc: string
-	readonly duration: number
-	readonly ended: boolean
-	readonly error: MediaError | null
-	readonly networkState: number
-	readonly paused: boolean
-	readonly readyState: number
-	readonly seeking: boolean
-	autoplay: boolean
-	controls: boolean
-	crossOrigin: string | null
-	currentTime: number
-	defaultMuted: boolean
-	defaultPlaybackRate: number
-	loop: boolean
-	muted: boolean
-	playbackRate: number
-	preload: string
-	preservesPitch: boolean
-	src: string
-	srcObject: MediaStream | null
-	volume: number
-
-	onabort: MediaElementHandler
-	oncanplay: MediaElementHandler
-	oncanplaythrough: MediaElementHandler
-	ondurationchange: MediaElementHandler
-	onemptied: MediaElementHandler
-	onended: MediaElementHandler
-	onerror: MediaElementHandler
-	onloadeddata: MediaElementHandler
-	onloadedmetadata: MediaElementHandler
-	onloadstart: MediaElementHandler
-	onpause: MediaElementHandler
-	onplay: MediaElementHandler
-	onplaying: MediaElementHandler
-	onprogress: MediaElementHandler
-	onratechange: MediaElementHandler
-	onseeked: MediaElementHandler
-	onseeking: MediaElementHandler
-	onstalled: MediaElementHandler
-	onsuspend: MediaElementHandler
-	ontimeupdate: MediaElementHandler
-	onvolumechange: MediaElementHandler
-	onwaiting: MediaElementHandler
-
-	canPlayType(type: string): '' | 'maybe' | 'probably'
-	load(): void
-	pause(): void
-	play(): Promise<void>
+export class Video extends HTMLVideoElement {
+	constructor(options?: MediaElementOptions)
 }
 
-export class HTMLAudioElement extends HTMLMediaElement {
-	constructor(src?: string)
-}
-
-export { HTMLAudioElement as Audio }
+export function playMediaStream(stream: MediaStream, context?: BaseAudioContext): () => void
 
 export interface DecodedAudio {
 	channelData: Float32Array[]
@@ -726,6 +603,7 @@ export interface DecodedAudio {
 
 export interface ConfigureOptions {
 	fetch?: ((url: string | URL, init?: RequestInit) => Promise<Response>) | null
+	resolve?: ((src: string) => string | null) | null
 	workers?: boolean
 }
 

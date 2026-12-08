@@ -32,4 +32,10 @@ const findDevice = (type, wanted) => {
 
 const listDevices = (type) => loadSDL().audio[type].devices
 
-module.exports = { loadSDL, loadHostSDL, preferredSampleRate, findDevice, listDevices }
+module.exports = {
+	loadSDL,
+	loadHostSDL,
+	preferredSampleRate,
+	findDevice,
+	listDevices,
+}

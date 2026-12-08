@@ -213,6 +213,7 @@ class BiquadFilterNode extends AudioNode {
 			table.set(computed, 0)
 		}
 		else {
+			// The per-sample cos, sin and pow in coefficients() are what remains of the cost of a ramped frequency; Chromium pays the same for a-rate automation.
 			let lastF = NaN
 			let lastD = NaN
 			let lastQ = NaN
@@ -321,4 +322,7 @@ class BiquadFilterNode extends AudioNode {
 
 defineParamAccessors(BiquadFilterNode, [ 'frequency', 'detune', 'Q', 'gain' ])
 
-module.exports = { BiquadFilterNode, coefficients }
+module.exports = {
+	BiquadFilterNode,
+	coefficients,
+}

@@ -382,4 +382,7 @@ const defineParamAccessors = (Class, names) => {
 	}
 }
 
-module.exports = { AudioParam, defineParamAccessors }
+module.exports = {
+	AudioParam,
+	defineParamAccessors,
+}

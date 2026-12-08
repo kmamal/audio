@@ -115,4 +115,8 @@ class PeriodicWave {
 	}
 }
 
-module.exports = { PeriodicWave, TABLE_SIZE, NUM_TABLES }
+module.exports = {
+	PeriodicWave,
+	TABLE_SIZE,
+	NUM_TABLES,
+}

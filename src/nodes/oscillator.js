@@ -90,6 +90,7 @@ class OscillatorNode extends AudioScheduledSourceNode {
 		}
 
 		if (tables === null) {
+			// Math.sin on purpose: the WPT osc-basic-waveform threshold of 2e-7 needs a 16384-entry lookup table, which measured only about 10% faster in V8 (15.6 vs 17 ns per sample).
 			if (constant) {
 				const hz = frequency[0] * detuneScale
 				const audible = Math.abs(hz) < nyquist

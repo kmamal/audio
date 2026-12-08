@@ -13,4 +13,7 @@ const walk = (root) => {
 	return out
 }
 
-module.exports = { REF, walk }
+module.exports = {
+	REF,
+	walk,
+}
