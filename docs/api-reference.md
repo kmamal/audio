@@ -39,8 +39,6 @@
   - [class WaveShaperNode](#class-waveshapernode)
   - [class AudioWorklet](#class-audioworklet)
   - [class AudioWorkletNode](#class-audioworkletnode)
-  - [class AudioWorkletProcessor](#class-audioworkletprocessor)
-  - [registerProcessor(name, processorCtor)](#registerprocessorname-processorctor)
   - [class ScriptProcessorNode](#class-scriptprocessornode)
   - [class AudioProcessingEvent](#class-audioprocessingevent)
   - [getMediaDevices()](#getmediadevices)
@@ -57,7 +55,6 @@
   - [getDefaultContext()](#getdefaultcontext)
   - [setDefaultContext(context)](#setdefaultcontextcontext)
   - [decodeAudio(data)](#decodeaudiodata)
-  - [configure(options)](#configureoptions)
 - [Threads](#threads)
 
 ## API
@@ -72,14 +69,14 @@ Works like [`AudioContext` in the browser](https://developer.mozilla.org/en-US/d
 
 - There is no autoplay policy, so it starts `running` as soon as it is created.
 - Playback device ids are `default` or `playback:<id>`, where `<id>` is SDL's id for the device, so unlike the random per-origin ids of browsers they are the same in every process and can be hard-coded.
+- Its options also take `fetch(url, init)`, which loads `http:` and `https:` URLs for [`audioWorklet.addModule()`](#class-audioworklet) and must return a `Response`.
+  By default it is the global Node.js `fetch`.
 
 ### `class OfflineAudioContext`
 
 Works like [`OfflineAudioContext` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/OfflineAudioContext) with the following exceptions:
 
-- It can use processors registered with `registerProcessor()` on your own thread, without `audioWorklet.addModule()`.
-- It has `createMediaElementSource()`, `createMediaStreamSource()`, `createMediaStreamTrackSource()` and `createMediaStreamDestination()`, so elements can be rendered faster than real time.
-  A microphone track only gives it the sound that has arrived from the device, which is mostly silence when it renders faster than real time.
+- Its options also take `fetch`, like those of [`AudioContext`](#class-audiocontext).
 
 ### `class OfflineAudioCompletionEvent`
 
@@ -119,10 +116,7 @@ Works like [`AudioListener` in the browser](https://developer.mozilla.org/en-US/
 
 ### `class AudioBuffer`
 
-Works like [`AudioBuffer` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/AudioBuffer) with the following exceptions:
-
-- When a source starts, the arrays returned by `getChannelData()` before the start are not detached, as they are in Firefox.
-  They keep their values, writes to them no longer reach the buffer, and the next `getChannelData()` returns a fresh copy.
+Works like [`AudioBuffer` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/AudioBuffer).
 
 ### `class AudioScheduledSourceNode`
 
@@ -148,7 +142,7 @@ Works like [`ConstantSourceNode` in the browser](https://developer.mozilla.org/e
 
 Works like [`MediaElementAudioSourceNode` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/MediaElementAudioSourceNode) with the following exceptions:
 
-- An element can only be the source of one node, whether through `createMediaElementSource()`, `createMediaStreamSource()` or `createMediaStreamTrackSource()`, and a second one throws `InvalidStateError`.
+- An element's sound can only be the source of nodes in one `AudioContext`, whether through `createMediaElementSource()`, `createMediaStreamSource()` or `createMediaStreamTrackSource()`, and a node in a second context throws `InvalidStateError`.
 
 ### `class MediaStreamAudioSourceNode`
 
@@ -217,24 +211,14 @@ Works like [`WaveShaperNode` in the browser](https://developer.mozilla.org/en-US
 
 Works like [`AudioWorklet` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorklet) with the following exceptions:
 
-- `addModule()` loads files through the [`fetch`](#configureoptions) function, so local paths work.
-- Each context has its own `AudioWorkletGlobalScope`, so two contexts can register different processors under the same name.
-  `context.audioWorklet.port` talks to the global `port` of that scope.
-- When a context renders on your own thread, modules that use `import` or `export` only get their own scope under `node --experimental-vm-modules`.
-  Without the flag they share one registry.
+- `addModule()` and the `import`s of its modules load `http:` and `https:` URLs through the `fetch` option of the context.
+  It also takes local paths, which are relative to the working directory.
+- In an `OfflineAudioContext`, which renders on your own thread, modules that use `import` or `export` only get their own realm under `node --experimental-vm-modules`.
+  Without the flag they still get their own module instances, processors and `port`, but share `globalThis` and the built-in prototypes with your code, and can only `import` from `file:` and `data:` URLs.
 
 ### `class AudioWorkletNode`
 
 Works like [`AudioWorkletNode` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorkletNode).
-
-### `class AudioWorkletProcessor`
-
-Works like [`AudioWorkletProcessor` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorkletProcessor), but is also exported, for processors on your own thread.
-
-### `registerProcessor(name, processorCtor)`
-
-Works like [`registerProcessor()` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorkletGlobalScope/registerProcessor), but is also exported, for processors on your own thread.
-These are only available to an `OfflineAudioContext`, or to every context after `configure({ workers: false })`.
 
 ### `class ScriptProcessorNode`
 
@@ -275,8 +259,7 @@ The [`MediaStreamTrack`](https://github.com/kmamal/media-elements/tree/main/docs
 Works like the [`Audio`](https://github.com/kmamal/media-elements/tree/main/docs/api-reference.md#class-audio) of `@kmamal/media-elements` with the following exceptions:
 
 - Each `play()` plays it through the [default context](#getdefaultcontext), on the default playback device, unless `createMediaElementSource()`, `createMediaStreamSource()` with `element.captureStream()`, or [`playMediaStream()`](#playmediastreamstream-context) has already taken it over.
-- Its `currentTime` follows what its context has played, so on an `OfflineAudioContext` it advances with the rendering.
-- It loads files through the [`fetch` and `resolve`](#configureoptions) functions of `configure()`, unless its options give its own.
+- Its `currentTime` follows what its context has played.
 
 ### `class HTMLAudioElement`
 
@@ -300,7 +283,7 @@ The [`MediaError`](https://github.com/kmamal/media-elements/tree/main/docs/api-r
 
 ### `playMediaStream(stream[, context])`
 
-Plays the first audio track of `stream` that has a `feed`, such as that of `element.captureStream()`, into `context`, which can be any context, offline ones included, and defaults to the [default context](#getdefaultcontext).
+Plays the first audio track of `stream` that has a `feed`, such as that of `element.captureStream()`, into `context`, which must be an `AudioContext` and defaults to the [default context](#getdefaultcontext).
 Returns a function that stops it.
 A second call for the same feed stops the first, and a call for a feed that a node holds does nothing.
 It keeps playing while the element is paused, and stops when the stream is garbage-collected.
@@ -318,36 +301,11 @@ Replaces the context that [`getDefaultContext()`](#getdefaultcontext) returns, a
 Decodes an `ArrayBuffer` or a view of one, and resolves to `{ channelData, sampleRate }`, with one `Float32Array` per channel at the file's own sample rate.
 Unlike `decodeAudioData()`, it needs no context and does not resample.
 
-### `configure(options)`
-
-Sets global options, all of which are optional:
-
-- `fetch(url, init)` loads files for `Audio` elements and `audioWorklet.addModule()`, and must return a `Response`.
-  For elements it should honour `Range` requests.
-  By default, local paths and `file:` URLs are read from disk, and other URLs go through the global Node.js `fetch`.
-- `resolve(src)` returns the local path for an element's source, or `null` for one that has to be fetched.
-  By default `file:` URLs and everything that is not an `http:`, `https:`, `data:` or `blob:` URL are paths, with relative paths resolved against the working directory.
-- `workers: false` renders every context on your own thread, as described under [Threads](#threads).
-
-Passing `null` for `fetch` or `resolve` restores the default.
-
-```js
-const { configure } = require('@kmamal/audio')
-
-configure({
-	resolve: (src) => src.startsWith('assets/') ? Path.join(assetDir, src.slice(7)) : null,
-	fetch: (url, init) => fetch(url, { ...init, headers: { ...init?.headers, authorization: token } }),
-})
-```
-
 ## Threads
 
-All `AudioContext`s render on a shared background thread, and the `AudioWorklet` processors run there too.
+All `AudioContext`s of a thread render on a shared background thread, and the `AudioWorklet` processors run there too.
 Your code, including `onaudioprocess` of a `ScriptProcessorNode`, runs on your own thread.
 An `OfflineAudioContext` renders on the thread that created it.
-
-To render everything on your own thread instead, call `configure({ workers: false })` before creating any context or element.
-That is the default inside a `worker_thread`.
 
 To use contexts in a worker, the main thread must require `@kmamal/sdl` before the worker opens a device:
 

@@ -1,6 +1,6 @@
 const Path = require('node:path')
 const { Worker } = require('node:worker_threads')
-const { useWorkers, getFetch } = require('../config')
+const { rendersLocally, defaultFetch } = require('../config')
 const { REF, walk } = require('./tree')
 const { snapshot, hasSnapshot, onRemote } = require('./snapshots')
 
@@ -12,8 +12,9 @@ const WORKER_ARGV = [ '--experimental-vm-modules', '--disable-warning=Experiment
 let nextId = 1
 
 const HOST_REQUESTS = {
-	async fetchText ({ href }) {
-		const response = await getFetch()(href)
+	async fetchText ({ href, context }, client) {
+		const fetch = client._objects.get(context)?.deref()?._fetch ?? defaultFetch
+		const response = await fetch(href)
 		if (!response.ok) { throw new DOMException(`failed to load worklet module '${href}' (${response.status})`, 'AbortError') }
 		return response.text()
 	},
@@ -181,7 +182,7 @@ class Client {
 		Promise.resolve()
 			.then(() => {
 				if (handler === undefined) { throw new Error(`unknown host request '${type}'`) }
-				return handler(payload)
+				return handler(payload, this)
 			})
 			.then(
 				(result) => { this._push({ t: 'hostReply', id, result }) },
@@ -230,7 +231,7 @@ class Client {
 let client = null
 
 const getClient = () => {
-	if (!useWorkers()) { return null }
+	if (rendersLocally()) { return null }
 	if (client === null || client._failed) { client = new Client() }
 	return client
 }

@@ -1,16 +1,9 @@
 const Elements = require('@kmamal/media-elements')
-const { getFetch, getResolve } = require('../config')
 const { playMediaStream, playDefault } = require('./feeds')
-
-const configured = (options) => ({
-	fetch: (...args) => getFetch()(...args),
-	resolve: (location) => getResolve()(location),
-	...options,
-})
 
 class Audio extends Elements.HTMLAudioElement {
 	constructor (src, options = {}) {
-		super(src, configured(options))
+		super(src, options)
 	}
 
 	play () {
@@ -21,7 +14,7 @@ class Audio extends Elements.HTMLAudioElement {
 
 class Video extends Elements.HTMLVideoElement {
 	constructor (options = {}) {
-		super(configured(options))
+		super(options)
 	}
 
 	play () {

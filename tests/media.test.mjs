@@ -6,6 +6,44 @@ import { audio, assets, assert, near, rms, dominantFrequency, throwsName, reject
 
 const silentContext = () => new audio.AudioContext({ sinkId: { type: 'none' }, sampleRate: RATE })
 
+const listen = (context, node) => {
+	const analyser = context.createAnalyser()
+	analyser.fftSize = 16384
+	node.connect(analyser)
+	analyser.connect(context.destination)
+	return () => {
+		const data = new Float32Array(analyser.fftSize)
+		analyser.getFloatTimeDomainData(data)
+		return data
+	}
+}
+
+T.test("audio::media::the element waits for the render thread to start", async (t) => {
+	t.timeout(20e3)
+	const context = silentContext()
+	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
+	context.createMediaElementSource(element).connect(context.destination)
+	const running = new Promise((resolve) => { context.addEventListener('statechange', resolve, { once: true }) })
+	await element.play()
+	await running
+	assert.equal(context.state, 'running')
+	assert.ok(element.currentTime < 0.03, `currentTime ${element.currentTime}`)
+	element.pause()
+	await context.close()
+})
+
+T.test("audio::media::closing the context while it starts releases the element", async (t) => {
+	t.timeout(20e3)
+	const context = silentContext()
+	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
+	context.createMediaElementSource(element).connect(context.destination)
+	await element.play()
+	await context.close()
+	const ended = new Promise((resolve) => { element.addEventListener('ended', resolve, { once: true }) })
+	await Promise.race([ ended, sleep(3000) ])
+	assert.equal(element.ended, true)
+})
+
 T.test("audio::media::audio element", async (t) => {
 	t.timeout(20e3)
 	const context = silentContext()
@@ -66,19 +104,46 @@ T.test("audio::media::audio element", async (t) => {
 
 T.test("audio::media::media element source node", async (t) => {
 	t.timeout(20e3)
-	const context = new audio.OfflineAudioContext(2, RATE / 2, RATE)
+	const context = silentContext()
 	const element = new audio.Audio(Path.join(assets, 'tone.mp3'))
 	element.loop = true
 	const node = context.createMediaElementSource(element)
 	assert.equal(node.mediaElement, element)
 	throwsName(() => context.createMediaElementSource(element), 'InvalidStateError')
-	node.connect(context.destination)
+	const read = listen(context, node)
 	await element.play()
-	const buffer = await context.startRendering()
-	const data = buffer.getChannelData(0)
+	await sleep(600)
+	const data = read()
 	assert.ok(rms(data) > 0.03, `rms ${rms(data)}`)
-	near(dominantFrequency(data, RATE, { start: 4096 }), 440, 8, 'element audio resampled on the fly')
+	near(dominantFrequency(data, RATE), 440, 8, 'element audio resampled on the fly')
 	element.pause()
+	await context.close()
+})
+
+T.test("audio::media::an element on a closed context keeps time by itself", async (t) => {
+	t.timeout(20e3)
+	const context = silentContext()
+	await context.close()
+	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
+	const read = listen(context, context.createMediaElementSource(element))
+	await element.play()
+	await sleep(300)
+	assert.ok(element.currentTime > 0.2, `currentTime ${element.currentTime}`)
+	assert.equal(read().every((x) => x === 0), true)
+	element.pause()
+})
+
+T.test("audio::media::offline contexts have no media nodes", () => {
+	const context = new audio.OfflineAudioContext(1, 128, RATE)
+	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
+	for (const name of [ 'createMediaElementSource', 'createMediaStreamSource', 'createMediaStreamTrackSource', 'createMediaStreamDestination' ]) {
+		assert.equal(context[name], undefined, name)
+	}
+	assert.throws(() => new audio.MediaElementAudioSourceNode(context, { mediaElement: element }), TypeError)
+	assert.throws(() => new audio.MediaStreamAudioSourceNode(context, { mediaStream: element.captureStream() }), TypeError)
+	assert.throws(() => new audio.MediaStreamTrackAudioSourceNode(context, { mediaStreamTrack: element.captureStream().getAudioTracks()[0] }), TypeError)
+	assert.throws(() => new audio.MediaStreamAudioDestinationNode(context), TypeError)
+	assert.throws(() => audio.playMediaStream(element.captureStream(), context), TypeError)
 })
 
 T.test("audio::media::element source takes the feed from playMediaStream", async (t) => {
@@ -149,60 +214,84 @@ T.test("audio::media::the default output stops when the element is collected", a
 
 T.test("audio::media::playMediaStream", async (t) => {
 	t.timeout(20e3)
-	const context = new audio.OfflineAudioContext(1, RATE / 2, RATE)
+	const context = silentContext()
 	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
 	element.loop = true
 	const stop = audio.playMediaStream(element.captureStream(), context)
 	assert.equal(context._players.size, 1)
 	await element.play()
-	const buffer = await context.startRendering()
-	const data = buffer.getChannelData(0)
-	near(dominantFrequency(data, RATE, { start: 4096 }), 440, 8, 'the feed is mixed into the output')
-	near(element.currentTime, 0.5, 0.01, 'the context drives the position')
+	await sleep(300)
+	const before = element.currentTime
+	await sleep(200)
+	assert.ok(element.currentTime !== before, `the context drives the position (${before}, ${element.currentTime})`)
 	stop()
 	stop()
 	assert.equal(context._players.size, 0)
 	element.pause()
 	assert.throws(() => audio.playMediaStream(new ArrayBuffer(8), context), TypeError)
 	assert.throws(() => audio.playMediaStream(new audio.MediaStream(), context), TypeError)
+	await context.close()
 })
 
 T.test("audio::media::stream source from an element", async (t) => {
 	t.timeout(20e3)
-	const context = new audio.OfflineAudioContext(1, RATE / 2, RATE)
+	const context = silentContext()
 	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
 	element.loop = true
 	const stream = element.captureStream()
 	assert.ok(stream instanceof audio.MediaStream)
 	const [ track ] = stream.getAudioTracks()
 	const node = context.createMediaStreamSource(stream)
-	throwsName(() => context.createMediaStreamTrackSource(track.clone()), 'InvalidStateError')
-	throwsName(() => context.createMediaElementSource(element), 'InvalidStateError')
-	node.connect(context.destination)
+	const other = silentContext()
+	throwsName(() => other.createMediaStreamTrackSource(track), 'InvalidStateError')
+	throwsName(() => other.createMediaElementSource(element), 'InvalidStateError')
+	await other.close()
+	const read = listen(context, node)
 	await element.play()
-	const buffer = await context.startRendering()
-	const data = buffer.getChannelData(0)
-	near(dominantFrequency(data, RATE, { start: 4096 }), 440, 8, 'the element plays through the stream')
-	near(element.currentTime, 0.5, 0.01, 'the context drives the position')
+	await sleep(400)
+	const before = element.currentTime
+	await sleep(200)
+	assert.ok(element.currentTime !== before, `currentTime moves on the render thread (${before}, ${element.currentTime})`)
+	const data = read()
+	assert.ok(rms(data) > 0.03, `rms ${rms(data)}`)
+	near(dominantFrequency(data, RATE), 440, 8, 'the element plays through the stream')
 	element.pause()
+	await context.close()
 })
 
-T.test("audio::media::stream source from an element on the render thread", async (t) => {
+T.test("audio::media::several nodes share an element in one context", async (t) => {
+	t.timeout(20e3)
+	const context = silentContext()
+	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
+	element.loop = true
+	const [ track ] = element.captureStream().getAudioTracks()
+	const reads = [
+		listen(context, context.createMediaStreamSource(element.captureStream())),
+		listen(context, context.createMediaStreamTrackSource(track.clone())),
+		listen(context, context.createMediaElementSource(element)),
+	]
+	throwsName(() => context.createMediaElementSource(element), 'InvalidStateError')
+	await element.play()
+	await sleep(600)
+	await context.suspend()
+	const [ first, ...rest ] = reads.map((read) => read())
+	assert.ok(rms(first) > 0.03, `rms ${rms(first)}`)
+	near(dominantFrequency(first, RATE), 440, 8)
+	for (const data of rest) { assert.deepEqual(data, first, 'every node hears the same sound') }
+	element.pause()
+	await context.close()
+})
+
+T.test("audio::media::stream track source from an element", async (t) => {
 	t.timeout(20e3)
 	const context = silentContext()
 	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
 	element.loop = true
 	const node = context.createMediaStreamTrackSource(element.captureStream().getAudioTracks()[0])
-	const analyser = context.createAnalyser()
-	node.connect(analyser)
-	analyser.connect(context.destination)
+	const read = listen(context, node)
 	await element.play()
-	await sleep(300)
-	const before = element.currentTime
-	await sleep(200)
-	assert.ok(element.currentTime !== before, `currentTime moves on the render thread (${before}, ${element.currentTime})`)
-	const data = new Float32Array(analyser.fftSize)
-	analyser.getFloatTimeDomainData(data)
+	await sleep(600)
+	const data = read()
 	assert.ok(rms(data) > 0.03, `rms ${rms(data)}`)
 	element.pause()
 	await context.close()
@@ -210,7 +299,7 @@ T.test("audio::media::stream source from an element on the render thread", async
 
 T.test("audio::media::stream destination and source", async (t) => {
 	t.timeout(20e3)
-	const context = new audio.OfflineAudioContext(1, RATE / 10, RATE)
+	const context = silentContext()
 	const source = context.createConstantSource()
 	source.offset.value = 0.5
 	const destination = context.createMediaStreamDestination()
@@ -220,18 +309,23 @@ T.test("audio::media::stream destination and source", async (t) => {
 	const track = destination.stream.getAudioTracks()[0]
 	assert.equal(track.kind, 'audio')
 
+	const mix = context.createGain()
 	const streamSource = context.createMediaStreamSource(destination.stream)
-	streamSource.connect(context.destination)
+	streamSource.connect(mix)
 	const trackSource = context.createMediaStreamTrackSource(track)
-	trackSource.connect(context.destination)
+	trackSource.connect(mix)
+	const read = listen(context, mix)
 
-	const buffer = await context.startRendering()
-	near(buffer.getChannelData(0)[1000], 1, 1e-6, 'stream round trip through two source nodes')
+	await sleep(500)
+	const data = read()
+	near(Math.min(...data), 1, 1e-6, 'stream round trip through two source nodes')
+	near(Math.max(...data), 1, 1e-6, 'stream round trip through two source nodes')
 
 	track.stop()
 	assert.equal(track.readyState, 'ended')
 	assert.equal(destination.stream.active, false)
 	throwsName(() => context.createMediaStreamSource(new audio.MediaStream()), 'InvalidStateError')
+	await context.close()
 })
 
 T.test("audio::media::devices", async (t) => {

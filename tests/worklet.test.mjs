@@ -45,12 +45,6 @@ T.test("audio::worklet::validation", async (t) => {
 	throwsName(() => new audio.AudioWorkletNode(context, 'gain-processor', { numberOfInputs: 0, numberOfOutputs: 0 }), 'NotSupportedError')
 	throwsName(() => new audio.AudioWorkletNode(context, 'gain-processor', { outputChannelCount: [ 1, 2 ] }), 'IndexSizeError')
 	throwsName(() => new audio.AudioWorkletNode(context, 'gain-processor', { outputChannelCount: [ 0 ] }), 'NotSupportedError')
-	audio.registerProcessor('global-processor', class { process () { return false } })
-	throwsName(() => audio.registerProcessor('global-processor', class { process () { return false } }), 'NotSupportedError')
-	throwsName(() => audio.registerProcessor('', class { process () { return false } }), 'NotSupportedError')
-	throwsName(() => audio.registerProcessor('not-a-class', 42), 'TypeError')
-	throwsName(() => new audio.AudioWorkletProcessor(), 'TypeError')
-	assert.ok(new audio.AudioWorkletNode(context, 'global-processor') instanceof audio.AudioNode)
 })
 
 T.test("audio::worklet::each context has its own scope", async (t) => {
@@ -162,7 +156,6 @@ T.test("audio::worklet::ports do not keep the process alive", (t) => {
 	const script = `
 		const audio = require(${JSON.stringify(Path.join(import.meta.dirname, '../src/index.js'))})
 		const workers = process.argv[1] === 'workers'
-		audio.configure({ workers })
 		;(async () => {
 			const context = workers
 				? new audio.AudioContext({ sinkId: { type: 'none' } })
@@ -187,5 +180,39 @@ T.test("audio::worklet::ports do not keep the process alive", (t) => {
 		assert.equal(error, undefined, `${mode}: the process did not exit (${error?.code})`)
 		assert.equal(status, 0, `${mode}: ${stderr}`)
 		assert.match(stdout, /done/u, mode)
+	}
+})
+
+T.test("audio::worklet::modules get their own scope on your own thread", (t) => {
+	t.timeout(60e3)
+	const script = `
+		const audio = require(${JSON.stringify(Path.join(import.meta.dirname, '../src/index.js'))})
+		;(async () => {
+			const results = []
+			for (const sampleRate of [ 44100, 48000 ]) {
+				const context = new audio.OfflineAudioContext(1, 128, sampleRate)
+				await context.audioWorklet.addModule(${JSON.stringify(Path.join(fixtures, 'module-processor.mjs'))})
+				const reply = new Promise((resolve) => { context.audioWorklet.port.onmessage = (event) => { resolve(event.data) } })
+				context.audioWorklet.port.postMessage(null)
+				const message = await reply
+				new audio.AudioWorkletNode(context, 'module-processor').connect(context.destination)
+				const buffer = await context.startRendering()
+				results.push({ ...message, output: buffer.getChannelData(0)[5] })
+			}
+			const other = new audio.OfflineAudioContext(1, 128, 48000)
+			try { new audio.AudioWorkletNode(other, 'module-processor') }
+			catch (error) { results.push(error.name) }
+			console.log(JSON.stringify(results))
+		})()
+	`
+	const expected = [
+		{ count: 1, sampleRate: 44100, output: 1 },
+		{ count: 1, sampleRate: 48000, output: 1 },
+		'InvalidStateError',
+	]
+	for (const flags of [ [], [ '--experimental-vm-modules', '--no-warnings' ] ]) {
+		const { status, stdout, stderr } = spawnSync(process.execPath, [ ...flags, '-e', script ], { encoding: 'utf8', timeout: 20e3 })
+		assert.equal(status, 0, `${flags}: ${stderr}`)
+		assert.deepEqual(JSON.parse(stdout), expected, `${flags}`)
 	}
 })

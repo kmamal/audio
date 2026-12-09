@@ -20,6 +20,7 @@ export interface AudioContextOptions {
 	sampleRate?: number
 	sinkId?: string | AudioSinkOptions
 	renderSizeHint?: AudioContextRenderSizeCategory | number
+	fetch?: ((url: string | URL, init?: RequestInit) => Promise<Response>) | null
 }
 
 export interface OfflineAudioContextOptions {
@@ -27,6 +28,7 @@ export interface OfflineAudioContextOptions {
 	length?: number | null
 	sampleRate: number
 	renderSizeHint?: AudioContextRenderSizeCategory | number
+	fetch?: ((url: string | URL, init?: RequestInit) => Promise<Response>) | null
 }
 
 export interface AudioTimestamp {
@@ -171,14 +173,6 @@ export interface AudioWorkletNodeOptions extends AudioNodeOptions {
 	processorOptions?: any
 }
 
-export interface AudioParamDescriptor {
-	name: string
-	automationRate?: AutomationRate
-	defaultValue?: number
-	maxValue?: number
-	minValue?: number
-}
-
 export class BaseAudioContext extends EventTarget {
 	readonly audioWorklet: AudioWorklet
 	readonly currentTime: number
@@ -201,10 +195,6 @@ export class BaseAudioContext extends EventTarget {
 	createDynamicsCompressor(): DynamicsCompressorNode
 	createGain(): GainNode
 	createIIRFilter(feedforward: number[] | Float32Array, feedback: number[] | Float32Array): IIRFilterNode
-	createMediaElementSource(mediaElement: HTMLMediaElement): MediaElementAudioSourceNode
-	createMediaStreamDestination(): MediaStreamAudioDestinationNode
-	createMediaStreamSource(mediaStream: MediaStream): MediaStreamAudioSourceNode
-	createMediaStreamTrackSource(mediaStreamTrack: MediaStreamTrack): MediaStreamTrackAudioSourceNode
 	createOscillator(): OscillatorNode
 	createPanner(): PannerNode
 	createPeriodicWave(real: number[] | Float32Array, imag: number[] | Float32Array, constraints?: PeriodicWaveConstraints): PeriodicWave
@@ -228,6 +218,10 @@ export class AudioContext extends BaseAudioContext {
 	onsinkchange: ((this: AudioContext, event: Event) => any) | null
 	onerror: ((this: AudioContext, event: Event) => any) | null
 
+	createMediaElementSource(mediaElement: HTMLMediaElement): MediaElementAudioSourceNode
+	createMediaStreamDestination(): MediaStreamAudioDestinationNode
+	createMediaStreamSource(mediaStream: MediaStream): MediaStreamAudioSourceNode
+	createMediaStreamTrackSource(mediaStreamTrack: MediaStreamTrack): MediaStreamTrackAudioSourceNode
 	getOutputTimestamp(): AudioTimestamp
 	setSinkId(sinkId: string | AudioSinkOptions): Promise<void>
 	resume(): Promise<void>
@@ -511,21 +505,21 @@ export class ScriptProcessorNode extends AudioNode {
 }
 
 export class MediaElementAudioSourceNode extends AudioNode {
-	constructor(context: BaseAudioContext, options: MediaElementAudioSourceOptions)
+	constructor(context: AudioContext, options: MediaElementAudioSourceOptions)
 	readonly mediaElement: HTMLMediaElement
 }
 
 export class MediaStreamAudioSourceNode extends AudioNode {
-	constructor(context: BaseAudioContext, options: MediaStreamAudioSourceOptions)
+	constructor(context: AudioContext, options: MediaStreamAudioSourceOptions)
 	readonly mediaStream: MediaStream
 }
 
 export class MediaStreamTrackAudioSourceNode extends AudioNode {
-	constructor(context: BaseAudioContext, options: MediaStreamTrackAudioSourceOptions)
+	constructor(context: AudioContext, options: MediaStreamTrackAudioSourceOptions)
 }
 
 export class MediaStreamAudioDestinationNode extends AudioNode {
-	constructor(context: BaseAudioContext, options?: AudioNodeOptions)
+	constructor(context: AudioContext, options?: AudioNodeOptions)
 	readonly stream: MediaStream
 }
 
@@ -540,23 +534,6 @@ export class AudioWorklet {
 	readonly port: MessagePort
 	addModule(moduleURL: string | URL): Promise<void>
 }
-
-export class AudioWorkletProcessor {
-	constructor()
-	readonly port: MessagePort
-	process(
-		inputs: Float32Array[][],
-		outputs: Float32Array[][],
-		parameters: Record<string, Float32Array>,
-	): boolean
-}
-
-export function registerProcessor(
-	name: string,
-	processorCtor: (new (options?: any) => AudioWorkletProcessor) & {
-		parameterDescriptors?: AudioParamDescriptor[]
-	},
-): void
 
 export interface MediaDeviceInfo {
 	readonly deviceId: string
@@ -594,21 +571,14 @@ export class Video extends HTMLVideoElement {
 	constructor(options?: MediaElementOptions)
 }
 
-export function playMediaStream(stream: MediaStream, context?: BaseAudioContext): () => void
+export function playMediaStream(stream: MediaStream, context?: AudioContext): () => void
 
 export interface DecodedAudio {
 	channelData: Float32Array[]
 	sampleRate: number
 }
 
-export interface ConfigureOptions {
-	fetch?: ((url: string | URL, init?: RequestInit) => Promise<Response>) | null
-	resolve?: ((src: string) => string | null) | null
-	workers?: boolean
-}
-
 export function getMediaDevices(): MediaDevices
 export function getDefaultContext(): AudioContext
 export function setDefaultContext(context: AudioContext | null): void
 export function decodeAudio(data: ArrayBuffer | ArrayBufferView): Promise<DecodedAudio>
-export function configure(options?: ConfigureOptions): void

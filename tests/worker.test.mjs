@@ -10,7 +10,6 @@ const indexPath = Path.join(import.meta.dirname, '../src/index.js')
 const runWorker = (body, workerData) => new Promise((resolve, reject) => {
 	const worker = new Worker(`
 		const audio = require(${JSON.stringify(indexPath)})
-		const { SDLSink } = require(${JSON.stringify(Path.join(import.meta.dirname, '../src/sink/sdl.js'))})
 		const { parentPort, workerData } = require('node:worker_threads')
 		const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 		;(async () => { ${body} })().then(
@@ -41,7 +40,7 @@ T.test("audio::worker::playback", async (t) => {
 			osc.start()
 			await sleep(200)
 			out.push({
-				sdl: context._sink instanceof SDLSink,
+				sdl: context._sinkKind === 'sdl',
 				sinkId: context.sinkId,
 				currentTime: context.currentTime,
 				outputLatency: context.outputLatency,

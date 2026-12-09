@@ -5,12 +5,14 @@ const { PeriodicWave } = require('../periodic-wave')
 const { AudioWorklet } = require('../worklet')
 const { decode } = require('../decode')
 const { sharedFloat64 } = require('../remote/shared')
+const { checkFetch } = require('../config')
 const { CLOCK_SLOTS } = require('./clock')
 const { HRTFDatabase } = require('../dsp/hrtf')
 const { encodingError, indexSizeError, notSupportedError, toUnsignedLong } = require('../errors')
 const { defineEventHandlers, queueTask } = require('../events')
 const { releasePorts } = require('../port')
 const { mixAdd, resizeChannels } = require('../mixing')
+const { reserveAudioFeedPlayer } = require('@kmamal/media-elements')
 const { FeedSource } = require('../media/feed-source')
 
 const { AudioDestinationNode } = require('../nodes/destination')
@@ -30,7 +32,6 @@ const { StereoPannerNode } = require('../nodes/stereo-panner')
 const { PannerNode } = require('../nodes/panner')
 const { AnalyserNode } = require('../nodes/analyser')
 const { ScriptProcessorNode } = require('../nodes/script-processor')
-const { MediaStreamAudioSourceNode, MediaStreamTrackAudioSourceNode, MediaStreamAudioDestinationNode, MediaElementAudioSourceNode } = require('../nodes/media-nodes')
 const { stronglyConnectedComponents } = require('../graph')
 
 const resolveRenderQuantum = (hint, sampleRate) => {
@@ -44,8 +45,9 @@ const resolveRenderQuantum = (hint, sampleRate) => {
 }
 
 class BaseAudioContext extends EventTarget {
-	constructor ({ sampleRate, destination, renderSizeHint }) {
+	constructor ({ sampleRate, destination, renderSizeHint, fetch }) {
 		super()
+		this._fetch = checkFetch(fetch)
 		this._sampleRate = checkSampleRate(sampleRate)
 		this._quantum = resolveRenderQuantum(renderSizeHint, this._sampleRate)
 		this._clock = sharedFloat64(CLOCK_SLOTS)
@@ -61,6 +63,7 @@ class BaseAudioContext extends EventTarget {
 		this._sharedWaves = null
 		this._ports = new Set()
 		this._feedSources = new Set()
+		this._sharedFeeds = new Map()
 		this._players = new Map()
 		this._playerMix = []
 
@@ -201,9 +204,10 @@ class BaseAudioContext extends EventTarget {
 	_feedLatency () { return 0 }
 
 	_playFeed (feed, id) {
-		if (this._players.has(id)) { return }
+		if (this._players.has(id) || this._target === 'closed') { return }
 		if (this._remote !== null) {
 			this._players.set(id, null)
+			reserveAudioFeedPlayer(feed)
 			this._remote.send(this, '_playFeed', [ feed, id ])
 			return
 		}
@@ -224,9 +228,23 @@ class BaseAudioContext extends EventTarget {
 		source.close()
 	}
 
+	_shareFeed (feed, id) {
+		if (this._target === 'closed') { return null }
+		if (this._sharedFeeds.has(id)) { return this._sharedFeeds.get(id) }
+		let source = null
+		if (this._remote !== null) { reserveAudioFeedPlayer(feed) }
+		else {
+			source = new FeedSource(feed, this)
+			this._feedSources.add(source)
+		}
+		this._sharedFeeds.set(id, source)
+		return source
+	}
+
 	_closeFeeds () {
 		for (const source of this._feedSources) { source.close() }
 		this._feedSources.clear()
+		this._sharedFeeds.clear()
 		this._players.clear()
 	}
 
@@ -259,11 +277,6 @@ class BaseAudioContext extends EventTarget {
 		if (real.length !== imag.length) { throw indexSizeError("real and imag must have the same length") }
 		return new PeriodicWave(this, { real, imag, disableNormalization: Boolean(constraints.disableNormalization) })
 	}
-
-	createMediaElementSource (mediaElement) { return new MediaElementAudioSourceNode(this, { mediaElement }) }
-	createMediaStreamSource (mediaStream) { return new MediaStreamAudioSourceNode(this, { mediaStream }) }
-	createMediaStreamTrackSource (mediaStreamTrack) { return new MediaStreamTrackAudioSourceNode(this, { mediaStreamTrack }) }
-	createMediaStreamDestination () { return new MediaStreamAudioDestinationNode(this) }
 
 	decodeAudioData (audioData, successCallback, errorCallback) {
 		const promise = (async () => {

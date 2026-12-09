@@ -12,6 +12,7 @@ T.test("audio::nodes::buffer source acquires its buffer", async (t) => {
 		source.buffer = buffer
 		source.connect(ctx.destination)
 		source.start()
+		assert.equal(before[0], 1, 'the old array stays readable')
 		before.fill(0.5)
 		const after = buffer.getChannelData(0)
 		assert.notEqual(after, before, 'the old array is no longer the buffer data')

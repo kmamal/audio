@@ -1,10 +1,12 @@
 const Fs = require('node:fs/promises')
+const FsSync = require('node:fs')
 const Path = require('node:path')
 const Vm = require('node:vm')
+const Module = require('node:module')
 const { pathToFileURL, fileURLToPath } = require('node:url')
 const { resolveObjectURL } = require('node:buffer')
 const { notSupportedError, abortError, dataCloneError } = require('../errors')
-const { getFetch, decodePath } = require('../config')
+const { decodePath } = require('../config')
 const { detachPort } = require('../port')
 const { WorkletMessagePort, wrapPort, guarded } = require('./port')
 const { notify } = require('../remote/notify')
@@ -13,7 +15,8 @@ const PROCESSOR_PORT = Symbol('processorPort')
 
 const MODULE_SYNTAX = /^\s*(?:import\s*[\w{*'"]|export\s+(?:default|const|let|var|function|class|async|\{|\*))/mu
 
-const registry = new Map()
+const SCOPE_MARK = /[?&]audio-worklet-scope=(\d+)$/u
+
 const scope = {
 	current: null,
 	last: null,
@@ -67,7 +70,43 @@ const register = (processors, processorName, processorCtor, href = null, realm =
 	processors.set(name, { Ctor: processorCtor, descriptors, href, realm })
 }
 
-const registerProcessor = (processorName, processorCtor) => { register(registry, processorName, processorCtor) }
+const registerInScope = (context, workletScope, name, Ctor, realm = workletScope.realm) => {
+	register(workletScope.processors, name, Ctor, workletScope.evaluating, realm)
+	if (workletScope.evaluating === null) {
+		const key = String(name)
+		notify(context, 'processorRegistered', { name: key, descriptors: workletScope.processors.get(key).descriptors }, undefined, true)
+	}
+}
+
+const markedContexts = new Map()
+let nextScopeId = 1
+
+const markUrl = (href, id) => `${href}${href.includes('?') ? '&' : '?'}audio-worklet-scope=${id}`
+
+const unmarkUrl = (url) => {
+	const match = SCOPE_MARK.exec(url)
+	return match === null ? url : url.slice(0, match.index)
+}
+
+const stackFrames = (_, frames) => frames
+
+const callerContext = () => {
+	const { prepareStackTrace, stackTraceLimit } = Error
+	Error.prepareStackTrace = stackFrames
+	Error.stackTraceLimit = Infinity
+	const holder = {}
+	Error.captureStackTrace(holder, callerContext)
+	const frames = holder.stack
+	Error.prepareStackTrace = prepareStackTrace
+	Error.stackTraceLimit = stackTraceLimit
+	for (const frame of frames) {
+		const match = SCOPE_MARK.exec(frame.getScriptNameOrSourceURL() ?? '')
+		if (match !== null) { return markedContexts.get(Number(match[1]))?.deref() ?? null }
+	}
+	return null
+}
+
+const currentContext = () => scope.current ?? callerContext() ?? scope.last
 
 let globalsInstalled = false
 
@@ -78,11 +117,63 @@ const installGlobals = () => {
 		if (name in globalThis) { return }
 		Object.defineProperty(globalThis, name, { configurable: true, enumerable: false, ...descriptor })
 	}
-	define('registerProcessor', { value: registerProcessor, writable: true })
+	define('registerProcessor', {
+		writable: true,
+		value: (name, Ctor) => {
+			const context = callerContext()
+			if (context === null) { throw new TypeError("registerProcessor can only be called from a worklet module") }
+			registerInScope(context, context._workletScope, name, Ctor, globalThis)
+		},
+	})
 	define('AudioWorkletProcessor', { value: AudioWorkletProcessor, writable: true })
-	define('sampleRate', { get: () => scope.context?.sampleRate ?? 0 })
-	define('currentTime', { get: () => scope.context?.currentTime ?? 0 })
-	define('currentFrame', { get: () => scope.context?._frame ?? 0 })
+	define('port', { get: () => currentContext()?._workletScope?.globalPort })
+	define('sampleRate', { get: () => currentContext()?.sampleRate ?? 0 })
+	define('currentTime', { get: () => currentContext()?.currentTime ?? 0 })
+	define('currentFrame', { get: () => currentContext()?._frame ?? 0 })
+	define('renderQuantumSize', { get: () => currentContext()?._quantum ?? 128 })
+}
+
+const decodeDataUrl = (location) => {
+	const comma = location.indexOf(',')
+	if (comma === -1) { throw abortError(`invalid data URL`) }
+	const meta = location.slice(5, comma)
+	const body = location.slice(comma + 1)
+	return meta.endsWith(';base64') ? Buffer.from(body, 'base64').toString('utf8') : decodeURIComponent(body)
+}
+
+const markedSources = new Map()
+
+const readSourceSync = (href) => {
+	if (href.startsWith('data:')) { return decodeDataUrl(href) }
+	if (href.startsWith('file:')) {
+		try { return FsSync.readFileSync(fileURLToPath(href), 'utf8') }
+		catch { throw abortError(`worklet module '${href}' was not found`) }
+	}
+	throw abortError(`worklet module '${href}' can only be imported under --experimental-vm-modules`)
+}
+
+let hooksInstalled = false
+
+const installHooks = () => {
+	if (hooksInstalled) { return }
+	hooksInstalled = true
+	Module.registerHooks({
+		resolve: (specifier, context, nextResolve) => {
+			if (markedSources.has(specifier)) { return { url: specifier, format: 'module', shortCircuit: true } }
+			const match = SCOPE_MARK.exec(context.parentURL ?? '')
+			if (match === null) { return nextResolve(specifier, context) }
+			const base = context.parentURL.slice(0, match.index)
+			let target
+			try { target = new URL(specifier, base).href }
+			catch { throw abortError(`can not resolve '${specifier}' from '${base}'`) }
+			return { url: markUrl(target, match[1]), format: 'module', shortCircuit: true }
+		},
+		load: (url, context, nextLoad) => {
+			if (SCOPE_MARK.exec(url) === null) { return nextLoad(url, context) }
+			const source = markedSources.get(url) ?? readSourceSync(unmarkUrl(url))
+			return { format: 'module', source, shortCircuit: true }
+		},
+	})
 }
 
 const SHARED_GLOBALS = [
@@ -120,18 +211,12 @@ const BINARY_GLOBALS = [
 
 const makeScope = (context, port) => {
 	const processors = new Map()
-	const scope = { processors, vmContext: null, modules: new Map(), evaluating: null, port }
+	const scope = { processors, vmContext: null, modules: new Map(), evaluating: null, port, globalPort: wrapPort(port), id: null }
 	const globals = {
-		registerProcessor: (name, Ctor) => {
-			register(processors, name, Ctor, scope.evaluating, scope.realm)
-			if (scope.evaluating === null) {
-				const key = String(name)
-				notify(context, 'processorRegistered', { name: key, descriptors: processors.get(key).descriptors }, undefined, true)
-			}
-		},
+		registerProcessor: (name, Ctor) => { registerInScope(context, scope, name, Ctor) },
 		AudioWorkletProcessor,
 		MessagePort: WorkletMessagePort,
-		port: wrapPort(port),
+		port: scope.globalPort,
 	}
 	for (const name of [ ...SHARED_GLOBALS, ...BINARY_GLOBALS ]) {
 		if (name in globalThis) { globals[name] = globalThis[name] }
@@ -160,19 +245,11 @@ const getScope = (context, port = null) => {
 	return context._workletScope
 }
 
-const decodeDataUrl = (location) => {
-	const comma = location.indexOf(',')
-	if (comma === -1) { throw abortError(`invalid data URL`) }
-	const meta = location.slice(5, comma)
-	const body = location.slice(comma + 1)
-	return meta.endsWith(';base64') ? Buffer.from(body, 'base64').toString('utf8') : decodeURIComponent(body)
-}
-
 let remoteFetch = null
 
 const setRemoteFetch = (fn) => { remoteFetch = fn }
 
-const fetchSource = async (href) => {
+const fetchSource = async (href, context) => {
 	if (href.startsWith('blob:')) {
 		const blob = resolveObjectURL(href)
 		if (blob === undefined) { throw abortError(`worklet module '${href}' was not found`) }
@@ -180,8 +257,8 @@ const fetchSource = async (href) => {
 	}
 	if (href.startsWith('data:')) { return decodeDataUrl(href) }
 	if ((/^https?:/iu).test(href)) {
-		if (remoteFetch !== null) { return remoteFetch(href) }
-		const response = await getFetch()(href)
+		if (remoteFetch !== null) { return remoteFetch(href, context) }
+		const response = await context._fetch(href)
 		if (!response.ok) { throw abortError(`failed to load worklet module '${href}' (${response.status})`) }
 		return response.text()
 	}
@@ -192,13 +269,13 @@ const fetchSource = async (href) => {
 	throw abortError(`unsupported worklet module URL '${href}'`)
 }
 
-const resolveModule = async (url) => {
+const resolveModule = async (url, context) => {
 	const location = String(url)
 	let href
 	if ((/^(?:blob|data|https?):/iu).test(location)) { href = location }
 	else if (location.startsWith('file:')) { href = location }
 	else { href = pathToFileURL(Path.resolve(decodePath(location))).href }
-	const code = await fetchSource(href)
+	const code = await fetchSource(href, context)
 	return { href, code }
 }
 
@@ -219,7 +296,7 @@ const evaluateModule = async (context, { href, code }, port) => {
 		let target
 		try { target = new URL(specifier, referencing.identifier).href }
 		catch { throw abortError(`can not resolve '${specifier}' from '${referencing.identifier}'`) }
-		return load(target, await fetchSource(target))
+		return load(target, await fetchSource(target, context))
 	}
 
 	const importModuleDynamically = async (specifier, referencing) => {
@@ -250,6 +327,24 @@ const evaluateScript = (context, { href, code }, port) => {
 	}
 }
 
+const importModule = async (context, { href, code }, port) => {
+	installGlobals()
+	installHooks()
+	const workletScope = getScope(context, port)
+	if (workletScope.id === null) {
+		workletScope.id = nextScopeId++
+		markedContexts.set(workletScope.id, new WeakRef(context))
+	}
+	const url = markUrl(href, workletScope.id)
+	markedSources.set(url, code)
+	workletScope.evaluating = href
+	try { await import(url) }
+	finally {
+		workletScope.evaluating = null
+		markedSources.delete(url)
+	}
+}
+
 const loadModule = async (context, resolved, port = null) => {
 	try {
 		if (Vm.SourceTextModule !== undefined) {
@@ -259,16 +354,7 @@ const loadModule = async (context, resolved, port = null) => {
 			evaluateScript(context, resolved, port)
 		}
 		else {
-			installGlobals()
-			const previous = scope.context
-			scope.context = context
-			try {
-				const { href, code } = resolved
-				await import(href.startsWith('blob:') ? `data:text/javascript;base64,${Buffer.from(code).toString('base64')}` : href)
-			}
-			finally {
-				scope.context = previous
-			}
+			await importModule(context, resolved, port)
 		}
 	}
 	catch (error) {
@@ -279,11 +365,7 @@ const loadModule = async (context, resolved, port = null) => {
 
 const snapshotRegistry = (context) => {
 	const processors = context._workletScope?.processors ?? new Map()
-	const entries = Array.from(processors, ([ name, { descriptors } ]) => ({ name, descriptors }))
-	for (const [ name, { descriptors } ] of registry) {
-		if (!processors.has(name)) { entries.push({ name, descriptors }) }
-	}
-	return entries
+	return Array.from(processors, ([ name, { descriptors } ]) => ({ name, descriptors }))
 }
 
 class AudioWorklet {
@@ -311,7 +393,7 @@ class AudioWorklet {
 	}
 
 	async addModule (moduleURL) {
-		const resolved = await resolveModule(moduleURL)
+		const resolved = await resolveModule(moduleURL, this._context)
 		if (this._loaded.has(resolved.href)) { return }
 		const remote = this._context._remote
 		if (remote === null) {
@@ -351,11 +433,11 @@ const getRemoteProcessors = (context) => {
 
 const getProcessor = (name, context = null) => {
 	if (context !== null && context._remote !== null) { return getRemoteProcessors(context).get(name) ?? null }
-	return context?._workletScope?.processors.get(name) ?? registry.get(name) ?? null
+	return context?._workletScope?.processors.get(name) ?? null
 }
 
 const withScope = (context, callback) => {
-	const previous = scope.context
+	const previous = scope.current
 	scope.context = context
 	try { return callback() }
 	finally { scope.context = previous }
@@ -404,7 +486,7 @@ const describeError = (error, entry) => {
 		out.stack = error.stack
 		const match = typeof error.stack === 'string' ? LOCATION.exec(error.stack) : null
 		if (match) {
-			out.filename = match[1]
+			out.filename = unmarkUrl(match[1])
 			out.lineno = Number(match[2])
 			out.colno = Number(match[3])
 		}
@@ -423,11 +505,8 @@ module.exports = {
 	loadModule,
 	snapshotRegistry,
 	AudioWorklet,
-	AudioWorkletProcessor,
-	registerProcessor,
 	getProcessor,
 	withScope,
 	construct,
 	describeError,
-	installGlobals,
 }

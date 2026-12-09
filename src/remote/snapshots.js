@@ -1,4 +1,5 @@
 const { MediaStream, MediaStreamTrack } = require('@kmamal/media-elements')
+const { feedId } = require('../media/feeds')
 
 const HOOKS = [
 	[
@@ -16,7 +17,7 @@ const HOOKS = [
 						control: track.control,
 						id: track.id,
 					},
-					{ enabled: track.enabled, readyState: track.readyState },
+					{ enabled: track.enabled, readyState: track.readyState, feedId: track.feed === null ? null : feedId(track.feed) },
 				],
 			}),
 			onRemote: (track, type) => {

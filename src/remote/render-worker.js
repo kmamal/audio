@@ -1,7 +1,7 @@
 const { parentPort } = require('node:worker_threads')
-const { configure } = require('../config')
+const { setLocalRendering } = require('../config')
 
-configure({ workers: false })
+setLocalRendering(true)
 
 const api = require('../api')
 const { SINK_DEVICE, CAPTURE, TWIN } = require('../context/audio-context')
@@ -57,7 +57,7 @@ const hostReply = ({ id, result, error }) => {
 	else { pending.resolve(result) }
 }
 
-setRemoteFetch((href) => hostRequest('fetchText', { href }))
+setRemoteFetch((href, context) => hostRequest('fetchText', { href, context: context._rid }))
 
 const decode = (value) => {
 	if (value === null || typeof value !== 'object') { return value }
@@ -80,6 +80,7 @@ const factories = {
 		const track = new api.MediaStreamTrack(init)
 		track._enabled = state.enabled
 		track._readyState = state.readyState
+		track._feedId = state.feedId
 		return track
 	},
 	RecordingSource: ([ options ]) => new RecordingSource(options),

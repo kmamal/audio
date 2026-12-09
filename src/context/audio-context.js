@@ -11,6 +11,7 @@ const { CLOCK } = require('./clock')
 const { AudioRenderCapacity } = require('./render-capacity')
 const { AudioPlaybackStats } = require('./playback-stats')
 const { getRemoteProcessors } = require('../worklet')
+const { MediaStreamAudioSourceNode, MediaStreamTrackAudioSourceNode, MediaStreamAudioDestinationNode, MediaElementAudioSourceNode } = require('../nodes/media-nodes')
 const Timers = require('node:timers')
 
 const PUMP_INTERVAL = 5
@@ -68,7 +69,7 @@ class AudioContext extends BaseAudioContext {
 
 		const sinkId = options.sinkId === undefined ? '' : normalizeSinkId(options.sinkId)
 		const sampleRate = options.sampleRate === undefined ? defaultSampleRate(sinkId) : options.sampleRate
-		super({ sampleRate, destination: { channelCount: 2, maxChannelCount: MAX_DEVICE_CHANNELS }, renderSizeHint: options.renderSizeHint })
+		super({ sampleRate, destination: { channelCount: 2, maxChannelCount: MAX_DEVICE_CHANNELS }, renderSizeHint: options.renderSizeHint, fetch: options.fetch })
 
 		const latency = resolveLatency(options.latencyHint, this._sampleRate)
 		this._buffered = latency.buffered
@@ -359,6 +360,11 @@ class AudioContext extends BaseAudioContext {
 	}
 
 	_feedLatency () { return this.outputLatency }
+
+	createMediaElementSource (mediaElement) { return new MediaElementAudioSourceNode(this, { mediaElement }) }
+	createMediaStreamSource (mediaStream) { return new MediaStreamAudioSourceNode(this, { mediaStream }) }
+	createMediaStreamTrackSource (mediaStreamTrack) { return new MediaStreamTrackAudioSourceNode(this, { mediaStreamTrack }) }
+	createMediaStreamDestination () { return new MediaStreamAudioDestinationNode(this) }
 
 	_pump () {
 		const sink = this._sink

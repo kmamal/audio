@@ -2,7 +2,7 @@
 let defaultContext = null
 
 const getDefaultContext = () => {
-	if (defaultContext === null || defaultContext.state === 'closed') {
+	if (defaultContext === null || defaultContext._target === 'closed') {
 		const { AudioContext } = require('./audio-context')
 		defaultContext = new AudioContext()
 	}

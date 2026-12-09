@@ -4,30 +4,31 @@ const { invalidStateError } = require('../errors')
 const { applyChannelOptions, checkOptions } = require('./options')
 const { copyChannel, makeChannels, zeroChannels } = require('../mixing')
 const { created } = require('../remote/client')
-const { FeedSource } = require('../media/feed-source')
-const { checkFree, takeFeed } = require('../media/feeds')
+const { checkFree, takeFeed, feedId } = require('../media/feeds')
 
 const ELEMENT_FEED = Symbol('elementFeed')
 
+const checkAudioContext = (context) => {
+	const { AudioContext } = require('../context/audio-context')
+	if (!(context instanceof AudioContext)) { throw new TypeError("context must be an AudioContext") }
+}
+
 class MediaElementAudioSourceNode extends AudioNode {
 	constructor (context, rawOptions) {
+		checkAudioContext(context)
 		const options = checkOptions(rawOptions, 'MediaElementAudioSourceNode')
 		const element = options.mediaElement
 		let feed = options[ELEMENT_FEED]
 		if (feed === undefined) {
 			if (!element || typeof element.captureStream !== 'function') { throw new TypeError("mediaElement must be an HTMLMediaElement") }
 			const [ track ] = element.captureStream().getAudioTracks()
-			feed = { feed: track.feed, control: track.control }
-			checkFree(feed.feed)
+			feed = { feed: track.feed, control: track.control, id: feedId(track.feed) }
+			checkFree(feed.feed, context, true)
 		}
 		super(context, { numberOfInputs: 0, numberOfOutputs: 1 })
 		this._element = element ?? null
-		if (options[ELEMENT_FEED] === undefined) { takeFeed(feed.feed) }
-		this._source = null
-		if (context._remote === null) {
-			this._source = new FeedSource(feed, context)
-			context._feedSources.add(this._source)
-		}
+		if (options[ELEMENT_FEED] === undefined) { takeFeed(feed.feed, context, true) }
+		this._source = context._shareFeed(feed, feed.id)
 		created(context, this, 'MediaElementAudioSourceNode', [ context, feed ])
 	}
 
@@ -44,17 +45,14 @@ class MediaElementAudioSourceNode extends AudioNode {
 
 class TrackSourceNode extends AudioNode {
 	constructor (context, track) {
-		if (track.feed !== null) { checkFree(track.feed) }
+		if (track.feed !== null) { checkFree(track.feed, context, false) }
 		super(context, { numberOfInputs: 0, numberOfOutputs: 1 })
 		this._track = track
 		this._source = null
 		this._silence = makeChannels(1)
 		if (track.feed === null) { return }
-		takeFeed(track.feed)
-		if (context._remote === null) {
-			this._source = new FeedSource(track, context)
-			context._feedSources.add(this._source)
-		}
+		takeFeed(track.feed, context, false)
+		this._source = context._shareFeed(track, track._feedId ?? feedId(track.feed))
 	}
 
 	_computeActive () {
@@ -91,6 +89,7 @@ const firstAudioTrack = (stream) => {
 
 class MediaStreamAudioSourceNode extends TrackSourceNode {
 	constructor (context, rawOptions) {
+		checkAudioContext(context)
 		const options = checkOptions(rawOptions, 'MediaStreamAudioSourceNode')
 		const stream = options.mediaStream
 		super(context, firstAudioTrack(stream))
@@ -103,6 +102,7 @@ class MediaStreamAudioSourceNode extends TrackSourceNode {
 
 class MediaStreamTrackAudioSourceNode extends TrackSourceNode {
 	constructor (context, rawOptions) {
+		checkAudioContext(context)
 		const options = checkOptions(rawOptions, 'MediaStreamTrackAudioSourceNode')
 		const track = options.mediaStreamTrack
 		if (!(track instanceof MediaStreamTrack)) { throw new TypeError("mediaStreamTrack must be a MediaStreamTrack") }
@@ -114,6 +114,7 @@ class MediaStreamTrackAudioSourceNode extends TrackSourceNode {
 
 class MediaStreamAudioDestinationNode extends AudioNode {
 	constructor (context, rawOptions) {
+		checkAudioContext(context)
 		const options = checkOptions(rawOptions, 'MediaStreamAudioDestinationNode')
 		super(context, { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 2, channelCountMode: 'explicit' })
 		this._rendered = this._inputMixes[0]

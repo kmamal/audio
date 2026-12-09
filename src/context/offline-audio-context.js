@@ -18,12 +18,13 @@ const parseOfflineArgs = (args) => {
 	let length
 	let sampleRate
 	let renderSizeHint
+	let fetch
 	if (args.length === 0) { throw new TypeError("OfflineAudioContext needs options or numberOfChannels, length and sampleRate") }
 	if (args.length === 1) {
 		const options = args[0]
 		if (typeof options !== 'object' || options === null) { throw new TypeError("OfflineAudioContext options must be an object") }
 		if (options.sampleRate === undefined) { throw new TypeError("OfflineAudioContext options need a sampleRate") }
-		({ numberOfChannels = 1, length = null, sampleRate, renderSizeHint } = options)
+		({ numberOfChannels = 1, length = null, sampleRate, renderSizeHint, fetch } = options)
 	}
 	else if (args.length < 3) {
 		throw new TypeError("OfflineAudioContext needs numberOfChannels, length and sampleRate")
@@ -38,7 +39,7 @@ const parseOfflineArgs = (args) => {
 		throw notSupportedError(`numberOfChannels must be between 1 and ${MAX_CHANNELS}`)
 	}
 	if (length !== null && (!Number.isInteger(length) || length < 1)) { throw notSupportedError("length must be a positive integer") }
-	return { numberOfChannels, length, sampleRate, renderSizeHint }
+	return { numberOfChannels, length, sampleRate, renderSizeHint, fetch }
 }
 
 const offlineChunkFrames = (chunkSize, length, committed, quantum) => {
@@ -47,11 +48,11 @@ const offlineChunkFrames = (chunkSize, length, committed, quantum) => {
 	return length === null ? frames : Math.min(frames, length - committed)
 }
 
-// Always renders in-process, never on the render worker, because ScriptProcessorNode and main-thread registerProcessor() need it.
+// Always renders in-process, never on the render worker, because ScriptProcessorNode needs it.
 class OfflineAudioContext extends BaseAudioContext {
 	constructor (...args) {
-		const { numberOfChannels, length, sampleRate, renderSizeHint } = parseOfflineArgs(args)
-		super({ sampleRate, destination: { channelCount: numberOfChannels, maxChannelCount: numberOfChannels, fixed: true }, renderSizeHint })
+		const { numberOfChannels, length, sampleRate, renderSizeHint, fetch } = parseOfflineArgs(args)
+		super({ sampleRate, destination: { channelCount: numberOfChannels, maxChannelCount: numberOfChannels, fixed: true }, renderSizeHint, fetch })
 
 		this._length = length
 		this._committed = 0
@@ -97,7 +98,6 @@ class OfflineAudioContext extends BaseAudioContext {
 				job.resolve(buffer)
 				if (job.finish !== undefined) { job.finish() }
 				if (this._closing === null && this._length !== null && this._frame >= this._length) {
-					this._closeFeeds()
 					this._setState('closed')
 					if (job.complete) { this.dispatchEvent(new OfflineAudioCompletionEvent('complete', { renderedBuffer: buffer })) }
 				}
@@ -133,11 +133,6 @@ class OfflineAudioContext extends BaseAudioContext {
 				this._resume = null
 				if (this._closing !== null) { throw abortError("the OfflineAudioContext was closed") }
 				this._setState('running')
-			}
-
-			if (this._feedSources.size > 0) {
-				for (const source of this._feedSources) { await source.ready(quantum) }
-				if (this._closing !== null) { throw abortError("the OfflineAudioContext was closed") }
 			}
 
 			const frame = this._frame
@@ -190,7 +185,6 @@ class OfflineAudioContext extends BaseAudioContext {
 		this._suspensions.clear()
 
 		const finish = () => {
-			this._closeFeeds()
 			this._setState('closed')
 			this._closing()
 		}

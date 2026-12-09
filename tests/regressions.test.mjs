@@ -7,6 +7,8 @@ import { audio, assert, near, render, sleep, throwsName, require, RATE } from '.
 const { currentClient } = require('../src/remote/client.js')
 const { CLOCK } = require('../src/context/clock.js')
 
+const { setLocalRendering } = require('../src/config.js')
+
 const silentContext = (options = {}) => new audio.AudioContext({ sinkId: { type: 'none' }, sampleRate: RATE, ...options })
 
 const latest = (analyser, size = analyser.fftSize) => {
@@ -36,7 +38,7 @@ T.test("audio::regressions::worklet ports keep the process alive until the conte
 T.test("audio::regressions::an active worklet node survives garbage collection", () => {
 	const script = `
 		const audio = require(${JSON.stringify(Path.join(import.meta.dirname, '../src/index.js'))})
-		audio.configure({ workers: process.env.WORKERS === '1' })
+		require(${JSON.stringify(Path.join(import.meta.dirname, '../src/config.js'))}).setLocalRendering(process.env.WORKERS !== '1')
 		const context = new audio.AudioContext({ sinkId: { type: 'none' } })
 		const source = 'class P extends AudioWorkletProcessor { constructor () { super(); this.start = currentTime } process () { if (currentTime - this.start >= 0.3) { this.port.postMessage("done"); return false } return true } } registerProcessor("p", P)'
 		context.audioWorklet.addModule('data:text/javascript,' + encodeURIComponent(source)).then(() => {
@@ -55,7 +57,7 @@ T.test("audio::regressions::an active worklet node survives garbage collection",
 T.test("audio::regressions::a script processor with a listener survives garbage collection", () => {
 	const script = `
 		const audio = require(${JSON.stringify(Path.join(import.meta.dirname, '../src/index.js'))})
-		audio.configure({ workers: process.env.WORKERS === '1' })
+		require(${JSON.stringify(Path.join(import.meta.dirname, '../src/config.js'))}).setLocalRendering(process.env.WORKERS !== '1')
 		const context = new audio.AudioContext({ sinkId: { type: 'none' } })
 		const source = context.createConstantSource()
 		let fired = false
@@ -192,21 +194,19 @@ T.test("audio::regressions::renderCapacity reports the render load", async (t) =
 	await context.close()
 })
 
-T.test("audio::regressions::worklet imports go through the configured fetch", async (t) => {
+T.test("audio::regressions::worklet imports go through the fetch of the context", async (t) => {
 	t.timeout(10e3)
 	const files = {
 		'http://modules.test/main.js': "import { level } from './level.js'\nregisterProcessor('fetched', class extends AudioWorkletProcessor { process (inputs, outputs) { outputs[0][0].fill(level); return true } })",
 		'http://modules.test/level.js': 'export const level = 0.5',
 	}
 	const requested = []
-	audio.configure({
-		fetch: (url) => {
-			requested.push(String(url))
-			return Promise.resolve(files[url] ? new Response(files[url]) : new Response(null, { status: 404 }))
-		},
-	})
-	try {
-		const context = silentContext()
+	const fetch = (url) => {
+		requested.push(String(url))
+		return Promise.resolve(files[url] ? new Response(files[url]) : new Response(null, { status: 404 }))
+	}
+	{
+		const context = silentContext({ fetch })
 		await context.audioWorklet.addModule('http://modules.test/main.js')
 		const node = new audio.AudioWorkletNode(context, 'fetched')
 		const analyser = context.createAnalyser()
@@ -215,9 +215,6 @@ T.test("audio::regressions::worklet imports go through the configured fetch", as
 		assert.equal(latest(analyser, 32)[31], 0.5)
 		assert.deepEqual(requested.sort(), Object.keys(files).sort())
 		await context.close()
-	}
-	finally {
-		audio.configure({ fetch: null })
 	}
 })
 
@@ -250,7 +247,7 @@ T.test("audio::regressions::processors registered after addModule() are known to
 T.test("audio::regressions::rendering starts after the graph is built", async (t) => {
 	t.timeout(10e3)
 	for (const workers of [ true, false ]) {
-		audio.configure({ workers })
+		setLocalRendering(!workers)
 		try {
 			const context = silentContext({ sampleRate: 16384 })
 			assert.equal(context.currentTime, 0)
@@ -274,7 +271,7 @@ T.test("audio::regressions::rendering starts after the graph is built", async (t
 			await context.close()
 		}
 		finally {
-			audio.configure({ workers: true })
+			setLocalRendering(false)
 		}
 	}
 })

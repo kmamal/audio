@@ -1,5 +1,7 @@
 import T from '@kmamal/testing'
-import { audio, assert, near, throwsName, rejectsName, sleep, tick, RATE } from './helpers.mjs'
+import { audio, require, assert, near, throwsName, rejectsName, sleep, tick, RATE } from './helpers.mjs'
+
+const { setLocalRendering } = require('../src/config.js')
 
 T.test("audio::context::realtime playback", async (t) => {
 	t.timeout(20e3)
@@ -124,9 +126,9 @@ T.test("audio::context::options and sinks", async (t) => {
 
 T.test("audio::context::destination channel count", async (t) => {
 	t.timeout(10e3)
-	audio.configure({ workers: false })
+	setLocalRendering(true)
 	const context = new audio.AudioContext({ sinkId: { type: 'none' } })
-	audio.configure({ workers: true })
+	setLocalRendering(false)
 	assert.equal(context.destination.channelCount, 2)
 	assert.equal(context.destination.maxChannelCount, 8)
 	context.destination.channelCount = 6

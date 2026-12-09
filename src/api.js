@@ -33,13 +33,12 @@ const {
 	MediaStreamAudioDestinationNode,
 } = require('./nodes/media-nodes')
 const { AudioWorkletNode, AudioParamMap } = require('./nodes/audio-worklet-node')
-const { AudioWorklet, AudioWorkletProcessor, registerProcessor } = require('./worklet')
+const { AudioWorklet } = require('./worklet')
 const { MediaStream, MediaStreamTrack } = require('@kmamal/media-elements')
 const { MediaDevices, getMediaDevices } = require('./media/devices')
 const { HTMLMediaElement, HTMLAudioElement, HTMLVideoElement, MediaError, Audio, Video, playMediaStream } = require('./media/element')
 const { getDefaultContext, setDefaultContext } = require('./context/default')
 const { decodeAudio } = require('./decode')
-const { configure } = require('./config')
 const { installMirrors } = require('./remote/mirror')
 
 installMirrors([
@@ -104,8 +103,6 @@ module.exports = {
 	MediaStreamAudioDestinationNode,
 	AudioWorklet,
 	AudioWorkletNode,
-	AudioWorkletProcessor,
-	registerProcessor,
 	MediaStream,
 	MediaStreamTrack,
 	MediaDevices,
@@ -120,5 +117,4 @@ module.exports = {
 	getDefaultContext,
 	setDefaultContext,
 	decodeAudio,
-	configure,
 }

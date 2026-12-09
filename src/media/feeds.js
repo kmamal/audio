@@ -18,6 +18,10 @@ const feedId = (feed) => {
 const playMediaStream = (stream, context) => {
 	const track = stream?.getAudioTracks?.().find((item) => item.feed instanceof SharedArrayBuffer)
 	if (track === undefined) { throw new TypeError("stream must have an audio track with a feed") }
+	if (context !== undefined) {
+		const { AudioContext } = require('../context/audio-context')
+		if (!(context instanceof AudioContext)) { throw new TypeError("context must be an AudioContext") }
+	}
 	const { feed, control } = track
 	const holder = holders.get(feed)
 	if (holder?.node) { return () => {} }
@@ -46,17 +50,26 @@ const playDefault = (stream) => {
 	playMediaStream(stream)
 }
 
-const checkFree = (feed) => {
-	if (holders.get(feed)?.node) { throw invalidStateError("the media element is already connected to a MediaElementAudioSourceNode") }
+const checkFree = (feed, context, element) => {
+	const holder = holders.get(feed)
+	if (!holder?.node) { return }
+	if (element && holder.element) { throw invalidStateError("the media element is already connected to a MediaElementAudioSourceNode") }
+	if (holder.context !== context) { throw invalidStateError("the media element is already connected to another AudioContext") }
 }
 
-const takeFeed = (feed) => {
-	checkFree(feed)
-	holders.get(feed)?.stop()
-	holders.set(feed, { node: true, stop: () => {} })
+const takeFeed = (feed, context, element) => {
+	checkFree(feed, context, element)
+	const holder = holders.get(feed)
+	if (holder?.node) {
+		holder.element ||= element
+		return
+	}
+	holder?.stop()
+	holders.set(feed, { node: true, context, element, stop: () => {} })
 }
 
 module.exports = {
+	feedId,
 	playMediaStream,
 	playDefault,
 	checkFree,

@@ -20,7 +20,6 @@ const runWorker = () => {
 	const { file, realtime, trace } = workerData
 	const audio = require('../src/index.js')
 	if (realtime) {
-		audio.configure({ workers: true })
 		const { RealtimeOfflineAudioContext } = require('./realtime-offline.cjs')
 		globalThis.OfflineAudioContext = RealtimeOfflineAudioContext
 	}
