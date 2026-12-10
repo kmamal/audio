@@ -15,6 +15,8 @@ const feedId = (feed) => {
 	return id
 }
 
+const elementSources = new WeakSet()
+
 const playMediaStream = (stream, context) => {
 	const track = stream?.getAudioTracks?.().find((item) => item.feed instanceof SharedArrayBuffer)
 	if (track === undefined) { throw new TypeError("stream must have an audio track with a feed") }
@@ -23,9 +25,8 @@ const playMediaStream = (stream, context) => {
 		if (!(context instanceof AudioContext)) { throw new TypeError("context must be an AudioContext") }
 	}
 	const { feed, control } = track
-	const holder = holders.get(feed)
-	if (holder?.node) { return () => {} }
-	holder?.stop()
+	if (elementSources.has(feed)) { return () => {} }
+	holders.get(feed)?.stop()
 	let target = context
 	if (target === undefined) {
 		const { getDefaultContext } = require('../context/default')
@@ -33,7 +34,7 @@ const playMediaStream = (stream, context) => {
 	}
 	const id = feedId(feed)
 	target._playFeed({ feed, control }, id)
-	const entry = { node: false, stop: null }
+	const entry = { stop: null }
 	entry.stop = () => {
 		if (holders.get(feed) !== entry) { return }
 		holders.delete(feed)
@@ -50,22 +51,14 @@ const playDefault = (stream) => {
 	playMediaStream(stream)
 }
 
-const checkFree = (feed, context, element) => {
-	const holder = holders.get(feed)
-	if (!holder?.node) { return }
-	if (element && holder.element) { throw invalidStateError("the media element is already connected to a MediaElementAudioSourceNode") }
-	if (holder.context !== context) { throw invalidStateError("the media element is already connected to another AudioContext") }
+const checkFree = (feed) => {
+	if (elementSources.has(feed)) { throw invalidStateError("the media element is already connected to a MediaElementAudioSourceNode") }
 }
 
-const takeFeed = (feed, context, element) => {
-	checkFree(feed, context, element)
-	const holder = holders.get(feed)
-	if (holder?.node) {
-		holder.element ||= element
-		return
-	}
-	holder?.stop()
-	holders.set(feed, { node: true, context, element, stop: () => {} })
+const takeFeed = (feed) => {
+	checkFree(feed)
+	elementSources.add(feed)
+	holders.get(feed)?.stop()
 }
 
 module.exports = {

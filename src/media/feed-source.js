@@ -5,13 +5,15 @@ const { remoteSide } = require('../remote/notify')
 const MAX_CHANNELS = 8
 
 class FeedSource {
-	constructor (feed, context) {
-		this._reader = createAudioFeedPlayer(feed, { sampleRate: context.sampleRate, reserved: remoteSide() })
+	constructor (feed, context, options) {
+		this._reader = createAudioFeedPlayer(feed, { ...options, sampleRate: context.sampleRate, reserved: remoteSide() })
 		this._channels = []
 		this._views = []
 		this._blockId = -1
 		this._out = null
 	}
+
+	get gain () { return this._reader.gain }
 
 	ready (frames) { return this._reader.wait(frames) }
 

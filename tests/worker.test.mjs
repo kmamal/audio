@@ -38,6 +38,7 @@ T.test("audio::worker::playback", async (t) => {
 			gain.gain.value = 0.02
 			osc.connect(gain).connect(context.destination)
 			osc.start()
+			if (context.state !== 'running') { await new Promise((resolve) => { context.onstatechange = resolve }) }
 			await sleep(200)
 			out.push({
 				sdl: context._sinkKind === 'sdl',

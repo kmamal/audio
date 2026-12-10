@@ -211,7 +211,7 @@ class BaseAudioContext extends EventTarget {
 			this._remote.send(this, '_playFeed', [ feed, id ])
 			return
 		}
-		const source = new FeedSource(feed, this)
+		const source = new FeedSource(feed, this, { primary: true })
 		this._players.set(id, source)
 		this._feedSources.add(source)
 	}
@@ -234,7 +234,7 @@ class BaseAudioContext extends EventTarget {
 		let source = null
 		if (this._remote !== null) { reserveAudioFeedPlayer(feed) }
 		else {
-			source = new FeedSource(feed, this)
+			source = new FeedSource(feed, this, { applyVolume: false })
 			this._feedSources.add(source)
 		}
 		this._sharedFeeds.set(id, source)

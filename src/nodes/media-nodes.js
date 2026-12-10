@@ -23,12 +23,13 @@ class MediaElementAudioSourceNode extends AudioNode {
 			if (!element || typeof element.captureStream !== 'function') { throw new TypeError("mediaElement must be an HTMLMediaElement") }
 			const [ track ] = element.captureStream().getAudioTracks()
 			feed = { feed: track.feed, control: track.control, id: feedId(track.feed) }
-			checkFree(feed.feed, context, true)
+			checkFree(feed.feed)
 		}
 		super(context, { numberOfInputs: 0, numberOfOutputs: 1 })
 		this._element = element ?? null
-		if (options[ELEMENT_FEED] === undefined) { takeFeed(feed.feed, context, true) }
+		if (options[ELEMENT_FEED] === undefined) { takeFeed(feed.feed) }
 		this._source = context._shareFeed(feed, feed.id)
+		this._gain = NaN
 		created(context, this, 'MediaElementAudioSourceNode', [ context, feed ])
 	}
 
@@ -39,19 +40,29 @@ class MediaElementAudioSourceNode extends AudioNode {
 	_process () {
 		const channels = this._source.render(this._context)
 		const out = this._setOutputChannels(0, channels.length)
-		for (let c = 0; c < channels.length; c++) { copyChannel(out[c], channels[c]) }
+		const to = this._source.gain
+		const from = Number.isNaN(this._gain) ? to : this._gain
+		this._gain = to
+		if (from === 1 && to === 1) {
+			for (let c = 0; c < channels.length; c++) { copyChannel(out[c], channels[c]) }
+			return
+		}
+		for (let c = 0; c < channels.length; c++) {
+			const input = channels[c]
+			const output = out[c]
+			const step = (to - from) / input.length
+			for (let i = 0; i < input.length; i++) { output[i] = input[i] * (from + step * (i + 1)) }
+		}
 	}
 }
 
 class TrackSourceNode extends AudioNode {
 	constructor (context, track) {
-		if (track.feed !== null) { checkFree(track.feed, context, false) }
 		super(context, { numberOfInputs: 0, numberOfOutputs: 1 })
 		this._track = track
 		this._source = null
 		this._silence = makeChannels(1)
 		if (track.feed === null) { return }
-		takeFeed(track.feed, context, false)
 		this._source = context._shareFeed(track, track._feedId ?? feedId(track.feed))
 	}
 

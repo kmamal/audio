@@ -140,15 +140,12 @@ Works like [`ConstantSourceNode` in the browser](https://developer.mozilla.org/e
 
 ### `class MediaElementAudioSourceNode`
 
-Works like [`MediaElementAudioSourceNode` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/MediaElementAudioSourceNode) with the following exceptions:
-
-- An element's sound can only be the source of nodes in one `AudioContext`, whether through `createMediaElementSource()`, `createMediaStreamSource()` or `createMediaStreamTrackSource()`, and a node in a second context throws `InvalidStateError`.
+Works like [`MediaElementAudioSourceNode` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/MediaElementAudioSourceNode).
 
 ### `class MediaStreamAudioSourceNode`
 
 Works like [`MediaStreamAudioSourceNode` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/MediaStreamAudioSourceNode) with the following exceptions:
 
-- It accepts the stream of an element's `captureStream()`, and then takes over the element's sound as a [`MediaElementAudioSourceNode`](#class-mediaelementaudiosourcenode) does.
 - The stream of a `MediaStreamAudioDestinationNode` is not resampled when the two contexts have different sample rates.
 
 ### `class MediaStreamTrackAudioSourceNode`
@@ -225,7 +222,6 @@ Works like [`AudioWorkletNode` in the browser](https://developer.mozilla.org/en-
 Works like [`ScriptProcessorNode` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/ScriptProcessorNode) with the following exceptions:
 
 - The output of `onaudioprocess` is played at the event's `playbackTime`, one buffer after the input was collected, and a buffer that arrives after that time is dropped.
-- A node with an `audioprocess` listener is not garbage collected while its context is open, as in Chrome.
 
 ### `class AudioProcessingEvent`
 
@@ -258,7 +254,7 @@ The [`MediaStreamTrack`](https://github.com/kmamal/media-elements/tree/main/docs
 
 Works like the [`Audio`](https://github.com/kmamal/media-elements/tree/main/docs/api-reference.md#class-audio) of `@kmamal/media-elements` with the following exceptions:
 
-- Each `play()` plays it through the [default context](#getdefaultcontext), on the default playback device, unless `createMediaElementSource()`, `createMediaStreamSource()` with `element.captureStream()`, or [`playMediaStream()`](#playmediastreamstream-context) has already taken it over.
+- Each `play()` plays it through the [default context](#getdefaultcontext), on the default playback device, unless `createMediaElementSource()` has rerouted its sound, or [`playMediaStream()`](#playmediastreamstream-context) already plays it.
 - Its `currentTime` follows what its context has played.
 
 ### `class HTMLAudioElement`
@@ -285,7 +281,7 @@ The [`MediaError`](https://github.com/kmamal/media-elements/tree/main/docs/api-r
 
 Plays the first audio track of `stream` that has a `feed`, such as that of `element.captureStream()`, into `context`, which must be an `AudioContext` and defaults to the [default context](#getdefaultcontext).
 Returns a function that stops it.
-A second call for the same feed stops the first, and a call for a feed that a node holds does nothing.
+A second call for the same feed stops the first, and a call for a feed that a `MediaElementAudioSourceNode` holds does nothing.
 It keeps playing while the element is paused, and stops when the stream is garbage-collected.
 
 ### `getDefaultContext()`
