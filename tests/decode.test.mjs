@@ -21,12 +21,8 @@ T.test("audio::decode::formats", async (t) => {
 	}
 })
 
-T.test("audio::decode::native rate and callbacks", async (t) => {
+T.test("audio::decode::callbacks", async (t) => {
 	t.timeout(30e3)
-	const decoded = await audio.decodeAudio(new Uint8Array(read('tone-u8-mono-22k.wav')))
-	assert.equal(decoded.sampleRate, 22050)
-	assert.equal(decoded.channelData.length, 1)
-
 	const context = new audio.OfflineAudioContext(1, 128, 44100)
 	const data = read('tone.wav')
 	const buffer = await new Promise((resolve, reject) => { context.decodeAudioData(data, resolve, reject) })

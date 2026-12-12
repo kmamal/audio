@@ -20,18 +20,26 @@ const HOST_REQUESTS = {
 	},
 }
 
+const ERRORS = [ Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError ]
+
+const rebuildError = ({ name, message }) => {
+	const Ctor = ERRORS.find((Error) => Error.name === name)
+	if (Ctor !== undefined) { return new Ctor(message) }
+	return new DOMException(message, name ?? 'Error')
+}
+
 const copyView = (view) => {
 	if (view instanceof DataView) {
 		return new DataView(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength))
 	}
 	const Ctor = view instanceof Buffer ? Uint8Array : view.constructor
+	if (view.buffer.detached) { return new Ctor(0) }
 	return new Ctor(view)
 }
 
 class Client {
 	constructor () {
 		this._worker = new Worker(Path.join(__dirname, 'render-worker.js'), { execArgv: WORKER_ARGV })
-		this._worker.unref()
 		this._referenced = false
 		this._failed = false
 		this._worker.on('message', (messages) => {
@@ -39,6 +47,7 @@ class Client {
 		})
 		this._worker.on('error', (error) => { this._fail(error) })
 		this._worker.on('exit', (code) => { this._fail(new Error(`exited with code ${code}`)) })
+		this._worker.unref()
 
 		this._queue = []
 		this._transfer = []
@@ -49,6 +58,7 @@ class Client {
 			this._push({ t: 'release', id })
 		})
 		this._requests = new Map()
+		this._refRequests = 0
 		this._nextRequest = 1
 		this._alive = new Set()
 		this._refs = new Set()
@@ -60,6 +70,7 @@ class Client {
 		process.emitWarning(`@kmamal/audio render thread failed: ${error.message}`)
 		for (const { reject } of this._requests.values()) { reject(error) }
 		this._requests.clear()
+		this._refRequests = 0
 		this._alive.clear()
 		this._refs.clear()
 		this._updateRef()
@@ -110,10 +121,11 @@ class Client {
 		this._push({ t: 'set', id: object._rid, name, value: encoded }, transfer)
 	}
 
-	request (type, payload, transfer = []) {
+	request (type, payload, transfer = [], { ref = true } = {}) {
 		if (this._failed) { return Promise.reject(new Error("the render thread has failed")) }
 		const id = this._nextRequest++
-		const promise = new Promise((resolve, reject) => { this._requests.set(id, { resolve, reject }) })
+		const promise = new Promise((resolve, reject) => { this._requests.set(id, { resolve, reject, ref }) })
+		if (ref) { this._refRequests++ }
 		this._push({ t: 'request', id, type, payload: this._encode(payload, transfer) }, transfer)
 		this._updateRef()
 		return promise
@@ -128,7 +140,7 @@ class Client {
 	}
 
 	_updateRef () {
-		const wanted = !this._failed && (this._refs.size > 0 || this._requests.size > 0 || (this._hostRequests ?? 0) > 0)
+		const wanted = !this._failed && (this._refs.size > 0 || this._refRequests > 0 || (this._hostRequests ?? 0) > 0)
 		if (wanted === this._referenced) { return }
 		this._referenced = wanted
 		if (wanted) { this._worker.ref() }
@@ -159,8 +171,9 @@ class Client {
 			const request = this._requests.get(message.reply)
 			if (!request) { return }
 			this._requests.delete(message.reply)
+			if (request.ref) { this._refRequests-- }
 			this._updateRef()
-			if (message.error) { request.reject(Object.assign(new Error(message.error.message), { name: message.error.name })) }
+			if (message.error) { request.reject(rebuildError(message.error)) }
 			else { request.resolve(message.result) }
 			return
 		}

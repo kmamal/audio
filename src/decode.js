@@ -55,12 +55,6 @@ const decode = async (bytes, sampleRate, { detach = false, shared = false } = {}
 	}
 }
 
-const decodeAudio = async (data) => {
-	const { channels, sampleRate } = await decode(toBytes(data))
-	return { channelData: channels, sampleRate }
-}
-
 module.exports = {
 	decode,
-	decodeAudio,
 }

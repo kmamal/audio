@@ -1,3 +1,7 @@
+const { loadHostSDL } = require('./sdl')
+
+loadHostSDL()
+
 const { BaseAudioContext } = require('./context/base')
 const { AudioContext } = require('./context/audio-context')
 const { AudioPlaybackStats } = require('./context/playback-stats')
@@ -36,9 +40,7 @@ const { AudioWorkletNode, AudioParamMap } = require('./nodes/audio-worklet-node'
 const { AudioWorklet } = require('./worklet')
 const { MediaStream, MediaStreamTrack } = require('@kmamal/media-elements')
 const { MediaDevices, getMediaDevices } = require('./media/devices')
-const { HTMLMediaElement, HTMLAudioElement, HTMLVideoElement, MediaError, Audio, Video, playMediaStream } = require('./media/element')
-const { getDefaultContext, setDefaultContext } = require('./context/default')
-const { decodeAudio } = require('./decode')
+const { HTMLMediaElement, HTMLAudioElement, HTMLVideoElement, MediaError, Audio, Video } = require('./media/element')
 const { installMirrors } = require('./remote/mirror')
 
 installMirrors([
@@ -112,9 +114,5 @@ module.exports = {
 	HTMLVideoElement,
 	Audio,
 	Video,
-	playMediaStream,
 	getMediaDevices,
-	getDefaultContext,
-	setDefaultContext,
-	decodeAudio,
 }

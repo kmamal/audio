@@ -69,7 +69,7 @@ class AudioContext extends BaseAudioContext {
 
 		const sinkId = options.sinkId === undefined ? '' : normalizeSinkId(options.sinkId)
 		const sampleRate = options.sampleRate === undefined ? defaultSampleRate(sinkId) : options.sampleRate
-		super({ sampleRate, destination: { channelCount: 2, maxChannelCount: MAX_DEVICE_CHANNELS }, renderSizeHint: options.renderSizeHint, fetch: options.fetch })
+		super({ sampleRate, destination: { channelCount: 2, maxChannelCount: MAX_DEVICE_CHANNELS }, renderSizeHint: options.renderSizeHint, fetch: options.fetch, resolve: options.resolve })
 
 		const latency = resolveLatency(options.latencyHint, this._sampleRate)
 		this._buffered = latency.buffered
@@ -492,6 +492,8 @@ defineEventHandlers(AudioContext.prototype, [ 'sinkchange', 'error' ])
 
 module.exports = {
 	AudioContext,
+	normalizeSinkId,
+	lookupDevice,
 	SINK_DEVICE,
 	CAPTURE,
 	TWIN,

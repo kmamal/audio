@@ -6,7 +6,6 @@ const Module = require('node:module')
 const { pathToFileURL, fileURLToPath } = require('node:url')
 const { resolveObjectURL } = require('node:buffer')
 const { notSupportedError, abortError, dataCloneError } = require('../errors')
-const { decodePath } = require('../config')
 const { detachPort } = require('../port')
 const { WorkletMessagePort, wrapPort, guarded } = require('./port')
 const { notify } = require('../remote/notify')
@@ -211,12 +210,12 @@ const BINARY_GLOBALS = [
 
 const makeScope = (context, port) => {
 	const processors = new Map()
-	const scope = { processors, vmContext: null, modules: new Map(), evaluating: null, port, globalPort: wrapPort(port), id: null }
+	const workletScope = { processors, vmContext: null, modules: new Map(), evaluating: null, port, globalPort: wrapPort(port), id: null }
 	const globals = {
-		registerProcessor: (name, Ctor) => { registerInScope(context, scope, name, Ctor) },
+		registerProcessor: (name, Ctor) => { registerInScope(context, workletScope, name, Ctor) },
 		AudioWorkletProcessor,
 		MessagePort: WorkletMessagePort,
-		port: scope.globalPort,
+		port: workletScope.globalPort,
 	}
 	for (const name of [ ...SHARED_GLOBALS, ...BINARY_GLOBALS ]) {
 		if (name in globalThis) { globals[name] = globalThis[name] }
@@ -226,21 +225,22 @@ const makeScope = (context, port) => {
 	Object.defineProperty(globals, 'currentTime', { enumerable: true, get: () => context.currentTime })
 	Object.defineProperty(globals, 'currentFrame', { enumerable: true, get: () => context._frame })
 	Object.defineProperty(globals, 'renderQuantumSize', { enumerable: true, get: () => context._quantum })
-	scope.vmContext = Vm.createContext(globals, { name: 'AudioWorkletGlobalScope' })
-	globals.self = Vm.runInContext('globalThis', scope.vmContext)
-	scope.TypeError = Vm.runInContext('TypeError', scope.vmContext)
-	scope.realm = globals.self
-	return scope
+	workletScope.vmContext = Vm.createContext(globals, { name: 'AudioWorkletGlobalScope' })
+	globals.self = Vm.runInContext('globalThis', workletScope.vmContext)
+	workletScope.TypeError = Vm.runInContext('TypeError', workletScope.vmContext)
+	workletScope.realm = globals.self
+	return workletScope
 }
 
 const getScope = (context, port = null) => {
 	if (context._workletScope === undefined) {
-		if (port === null) {
+		let scopePort = port
+		if (scopePort === null) {
 			const channel = new MessageChannel()
 			context._workletPort = detachPort(channel.port1, context)
-			port = detachPort(channel.port2, context)
+			scopePort = detachPort(channel.port2, context)
 		}
-		context._workletScope = makeScope(context, port)
+		context._workletScope = makeScope(context, scopePort)
 	}
 	return context._workletScope
 }
@@ -271,17 +271,15 @@ const fetchSource = async (href, context) => {
 
 const resolveModule = async (url, context) => {
 	const location = String(url)
-	let href
-	if ((/^(?:blob|data|https?):/iu).test(location)) { href = location }
-	else if (location.startsWith('file:')) { href = location }
-	else { href = pathToFileURL(Path.resolve(decodePath(location))).href }
+	const path = context._resolve(location)
+	const href = path === null ? location : pathToFileURL(Path.resolve(path)).href
 	const code = await fetchSource(href, context)
 	return { href, code }
 }
 
 const evaluateModule = async (context, { href, code }, port) => {
-	const scope = getScope(context, port)
-	const { vmContext, modules } = scope
+	const workletScope = getScope(context, port)
+	const { vmContext, modules } = workletScope
 
 	const load = async (identifier, source) => {
 		let module = modules.get(identifier)
@@ -306,24 +304,24 @@ const evaluateModule = async (context, { href, code }, port) => {
 	}
 
 	const module = await load(href, code)
-	scope.evaluating = href
+	workletScope.evaluating = href
 	try {
 		if (module.status === 'linked') { await module.evaluate() }
 	}
 	finally {
-		scope.evaluating = null
+		workletScope.evaluating = null
 	}
 }
 
 const evaluateScript = (context, { href, code }, port) => {
-	const scope = getScope(context, port)
+	const workletScope = getScope(context, port)
 	const script = new Vm.Script(`(() => {\n${code}\n})()`, { filename: href, lineOffset: -1 })
-	scope.evaluating = href
+	workletScope.evaluating = href
 	try {
-		script.runInContext(scope.vmContext)
+		script.runInContext(workletScope.vmContext)
 	}
 	finally {
-		scope.evaluating = null
+		workletScope.evaluating = null
 	}
 }
 
@@ -376,17 +374,20 @@ class AudioWorklet {
 		this._scopePort = null
 	}
 
+	_openPort () {
+		if (this._port !== null) { return }
+		const channel = new MessageChannel()
+		this._port = detachPort(channel.port1, this._context)
+		this._scopePort = detachPort(channel.port2, this._context)
+	}
+
 	get port () {
-		if (this._port === null) {
-			const channel = new MessageChannel()
-			this._port = detachPort(channel.port1, this._context)
-			this._scopePort = detachPort(channel.port2, this._context)
-		}
+		this._openPort()
 		return this._port
 	}
 
 	_takeScopePort () {
-		this.port
+		this._openPort()
 		const port = this._scopePort
 		this._scopePort = null
 		return port
@@ -407,18 +408,12 @@ class AudioWorklet {
 			}
 		}
 		else {
-			let processors
-			try {
-				const payload = { context: this._context, source: resolved }
-				if (!this._sentPort) {
-					this._sentPort = true
-					payload.port = this._takeScopePort()
-				}
-				processors = await remote.request('addModule', payload)
+			const payload = { context: this._context, source: resolved }
+			if (!this._sentPort) {
+				this._sentPort = true
+				payload.port = this._takeScopePort()
 			}
-			catch (error) {
-				throw abortError(error.message)
-			}
+			const processors = await remote.request('addModule', payload)
 			const known = getRemoteProcessors(this._context)
 			for (const { name, descriptors } of processors) { known.set(name, { descriptors }) }
 		}

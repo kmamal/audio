@@ -57,10 +57,15 @@ const checkFetch = (fetch) => {
 	return fetch ?? defaultFetch
 }
 
+const checkResolve = (resolve) => {
+	if (resolve !== undefined && resolve !== null && typeof resolve !== 'function') { throw new TypeError("resolve must be a function") }
+	return resolve ?? defaultResolve
+}
+
 module.exports = {
 	defaultFetch,
 	checkFetch,
+	checkResolve,
 	setLocalRendering,
 	rendersLocally,
-	decodePath,
 }

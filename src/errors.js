@@ -1,6 +1,15 @@
 
 const make = (name) => (message) => new DOMException(message, name)
 
+class OverconstrainedError extends DOMException {
+	constructor (constraint, message = '') {
+		super(message, 'OverconstrainedError')
+		this._constraint = String(constraint)
+	}
+
+	get constraint () { return this._constraint }
+}
+
 const checkFinite = (value, what) => {
 	const number = Number(value)
 	if (!Number.isFinite(number)) { throw new TypeError(`${what} must be a finite number`) }
@@ -40,6 +49,7 @@ module.exports = {
 	syntaxError: make('SyntaxError'),
 	abortError: make('AbortError'),
 	dataCloneError: make('DataCloneError'),
+	overconstrainedError: (constraint, message) => new OverconstrainedError(constraint, message),
 	checkFinite,
 	checkFloat,
 	checkEnum,

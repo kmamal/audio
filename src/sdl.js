@@ -36,6 +36,7 @@ module.exports = {
 	loadSDL,
 	loadHostSDL,
 	preferredSampleRate,
+	isDefaultId,
 	findDevice,
 	listDevices,
 }

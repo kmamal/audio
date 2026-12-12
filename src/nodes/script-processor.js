@@ -50,6 +50,7 @@ class ScriptProcessorNode extends AudioNode {
 		this._spareOutputs = []
 		this._position = 0
 		this._listeners = 0
+		this._awaiting = 0
 
 		context._addSideNode(this)
 		created(context, this, 'ScriptProcessorNode', [ context, requestedSize, numberOfInputChannels, numberOfOutputChannels ])
@@ -108,6 +109,10 @@ class ScriptProcessorNode extends AudioNode {
 
 	_pushOutput (channels, frame, recycle = false) {
 		this._outputQueue.push({ frame, channels, recycle })
+		if (this._awaiting > 0) {
+			this._awaiting--
+			this._context._releaseRender()
+		}
 	}
 
 	_retire (entry) {
@@ -144,6 +149,10 @@ class ScriptProcessorNode extends AudioNode {
 				const playbackTime = frame / context.sampleRate
 				if (forwarding(this)) {
 					notify(this, 'audioprocess', { playbackTime, frame, input: inputBuffer._channels })
+					if (context._holdRender !== undefined) {
+						this._awaiting++
+						context._holdRender()
+					}
 				}
 				else {
 					this._pushOutput(this._dispatch(playbackTime, inputBuffer)._channels, frame, true)

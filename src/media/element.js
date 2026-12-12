@@ -1,25 +1,39 @@
 const Elements = require('@kmamal/media-elements')
-const { playMediaStream, playDefault } = require('./feeds')
+const { playDefault, moveDefault, checkSinkId } = require('./feeds')
+const { queueTask } = require('../events')
 
-class Audio extends Elements.HTMLAudioElement {
-	constructor (src, options = {}) {
-		super(src, options)
+const withSink = (Base) => class extends Base {
+	get sinkId () { return this._sinkId ?? '' }
+
+	setSinkId (sinkId) {
+		let normalized
+		try { normalized = checkSinkId(sinkId) }
+		catch (error) { return Promise.reject(error) }
+		return new Promise((resolve) => {
+			queueTask(() => {
+				this._sinkId = normalized
+				if (this._playsDefault) { moveDefault(this.captureStream(), normalized) }
+				resolve()
+			})
+		})
 	}
 
 	play () {
-		playDefault(this.captureStream())
+		this._playsDefault = true
+		playDefault(this.captureStream(), this.sinkId)
 		return super.play()
 	}
 }
 
-class Video extends Elements.HTMLVideoElement {
+class Audio extends withSink(Elements.HTMLAudioElement) {
+	constructor (src, options = {}) {
+		super(src, options)
+	}
+}
+
+class Video extends withSink(Elements.HTMLVideoElement) {
 	constructor (options = {}) {
 		super(options)
-	}
-
-	play () {
-		playDefault(this.captureStream())
-		return super.play()
 	}
 }
 
@@ -30,5 +44,4 @@ module.exports = {
 	MediaError: Elements.MediaError,
 	Audio,
 	Video,
-	playMediaStream,
 }

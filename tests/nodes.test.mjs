@@ -1,5 +1,7 @@
 import T from '@kmamal/testing'
-import { audio, render, assert, near, rms, peak, throwsName, RATE } from './helpers.mjs'
+import { audio, render, assert, near, rms, peak, throwsName, require, RATE } from './helpers.mjs'
+
+const { setLocalRendering } = require('../src/config.js')
 
 T.test("audio::nodes::buffer source acquires its buffer", async (t) => {
 	t.timeout(10e3)
@@ -53,7 +55,9 @@ T.test("audio::nodes::buffer source acquires its buffer", async (t) => {
 
 T.test("audio::nodes::cycles without a delay are muted", async (t) => {
 	t.timeout(10e3)
+	setLocalRendering(true)
 	const ctx = new audio.OfflineAudioContext(1, 1280, RATE)
+	setLocalRendering(false)
 	const osc = ctx.createOscillator()
 	const a = ctx.createGain()
 	const b = ctx.createGain()

@@ -2,9 +2,15 @@ import T from '@kmamal/testing'
 import Path from 'node:path'
 import V8 from 'node:v8'
 import Vm from 'node:vm'
-import { audio, assets, assert, near, rms, dominantFrequency, throwsName, rejectsName, sleep, RATE } from './helpers.mjs'
+import M from '@kmamal/media-decoders'
+import { audio, require, assets, assert, near, rms, dominantFrequency, throwsName, rejectsName, sleep, RATE } from './helpers.mjs'
 
 const silentContext = () => new audio.AudioContext({ sinkId: { type: 'none' }, sampleRate: RATE })
+
+const { outputFor } = require('../src/media/feeds.js')
+const { selectRecording, copyConstraints } = require('../src/media/constraints.js')
+
+const silentOutput = () => outputFor({ type: 'none' })
 
 const listen = (context, node) => {
 	const analyser = context.createAnalyser()
@@ -46,8 +52,7 @@ T.test("audio::media::closing the context while it starts releases the element",
 
 T.test("audio::media::audio element", async (t) => {
 	t.timeout(20e3)
-	const context = silentContext()
-	audio.setDefaultContext(context)
+	const context = silentOutput()
 
 	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
 	assert.equal(element.paused, true)
@@ -57,6 +62,7 @@ T.test("audio::media::audio element", async (t) => {
 		element.addEventListener(type, () => { events.push(type) })
 	}
 
+	await element.setSinkId({ type: 'none' })
 	await element.play()
 	near(element.duration, 1, 1e-3, 'duration')
 	assert.equal(element.paused, false)
@@ -96,6 +102,7 @@ T.test("audio::media::audio element", async (t) => {
 	assert.equal(element.canPlayType('video/mp4'), 'maybe')
 
 	const missing = new audio.Audio(Path.join(assets, 'missing.wav'))
+	await missing.setSinkId({ type: 'none' })
 	await rejectsName(missing.play(), 'AbortError')
 	assert.equal(missing.error.code, audio.MediaError.MEDIA_ERR_NETWORK)
 
@@ -143,14 +150,13 @@ T.test("audio::media::offline contexts have no media nodes", () => {
 	assert.throws(() => new audio.MediaStreamAudioSourceNode(context, { mediaStream: element.captureStream() }), TypeError)
 	assert.throws(() => new audio.MediaStreamTrackAudioSourceNode(context, { mediaStreamTrack: element.captureStream().getAudioTracks()[0] }), TypeError)
 	assert.throws(() => new audio.MediaStreamAudioDestinationNode(context), TypeError)
-	assert.throws(() => audio.playMediaStream(element.captureStream(), context), TypeError)
 })
 
-T.test("audio::media::element source takes the feed from playMediaStream", async (t) => {
+T.test("audio::media::element source takes the feed from the default output", async (t) => {
 	t.timeout(20e3)
-	const context = silentContext()
-	audio.setDefaultContext(context)
+	const context = silentOutput()
 	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
+	await element.setSinkId({ type: 'none' })
 	element.loop = true
 	await element.play()
 	assert.equal(context._players.size, 1)
@@ -171,16 +177,16 @@ T.test("audio::media::element source takes the feed from playMediaStream", async
 
 	element.pause()
 	await element.play()
-	assert.equal(context._players.size, 0, 'playMediaStream does nothing for a feed that a node holds')
+	assert.equal(context._players.size, 0, 'the default output does nothing for a feed that a node holds')
 	element.pause()
 	await context.close()
 })
 
 T.test("audio::media::video element", async (t) => {
 	t.timeout(20e3)
-	const context = silentContext()
-	audio.setDefaultContext(context)
+	const context = silentOutput()
 	const element = new audio.Video()
+	await element.setSinkId({ type: 'none' })
 	assert.ok(element instanceof audio.HTMLVideoElement)
 	element.src = Path.join(assets, 'tone.wav')
 	await element.play()
@@ -191,14 +197,46 @@ T.test("audio::media::video element", async (t) => {
 	await context.close()
 })
 
+T.test("audio::media::setSinkId moves the element to another output", async (t) => {
+	t.timeout(20e3)
+	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
+	element.loop = true
+	assert.equal(element.sinkId, '')
+	await rejectsName(element.setSinkId(42), 'TypeError')
+	await rejectsName(element.setSinkId('no such device'), 'NotFoundError')
+	assert.equal(element.sinkId, '')
+
+	const silent = silentOutput()
+	const changed = element.setSinkId({ type: 'none' })
+	assert.equal(element.sinkId, '', 'sinkId changes when the promise resolves')
+	await changed
+	assert.deepEqual(element.sinkId, { type: 'none' })
+	await element.play()
+	assert.equal(silent._players.size, 1)
+
+	const device = outputFor('')
+	await element.setSinkId('')
+	assert.equal(element.sinkId, '')
+	assert.equal(silent._players.size, 0, 'the old output lets go')
+	assert.equal(device._players.size, 1, 'the new output plays')
+	await sleep(300)
+	const before = element.currentTime
+	await sleep(200)
+	assert.ok(element.currentTime !== before, `currentTime moves on (${before}, ${element.currentTime})`)
+
+	element.pause()
+	await device.close()
+	await silent.close()
+})
+
 T.test("audio::media::the default output stops when the element is collected", async (t) => {
 	t.timeout(20e3)
 	V8.setFlagsFromString('--expose-gc')
 	const gc = Vm.runInNewContext('gc')
-	const context = silentContext()
-	audio.setDefaultContext(context)
+	const context = silentOutput()
 	await (async () => {
 		const element = new audio.Audio(Path.join(assets, 'tone.wav'))
+		await element.setSinkId({ type: 'none' })
 		await element.play()
 		await sleep(100)
 		element.pause()
@@ -212,24 +250,19 @@ T.test("audio::media::the default output stops when the element is collected", a
 	await context.close()
 })
 
-T.test("audio::media::playMediaStream", async (t) => {
+T.test("audio::media::the default output drives the position", async (t) => {
 	t.timeout(20e3)
-	const context = silentContext()
+	const context = silentOutput()
 	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
+	await element.setSinkId({ type: 'none' })
 	element.loop = true
-	const stop = audio.playMediaStream(element.captureStream(), context)
-	assert.equal(context._players.size, 1)
 	await element.play()
+	assert.equal(context._players.size, 1)
 	await sleep(300)
 	const before = element.currentTime
 	await sleep(200)
 	assert.ok(element.currentTime !== before, `the context drives the position (${before}, ${element.currentTime})`)
-	stop()
-	stop()
-	assert.equal(context._players.size, 0)
 	element.pause()
-	assert.throws(() => audio.playMediaStream(new ArrayBuffer(8), context), TypeError)
-	assert.throws(() => audio.playMediaStream(new audio.MediaStream(), context), TypeError)
 	await context.close()
 })
 
@@ -303,10 +336,10 @@ T.test("audio::media::an element source and a stream source in different context
 
 T.test("audio::media::the default output plays next to a stream source", async (t) => {
 	t.timeout(20e3)
-	const context = silentContext()
-	audio.setDefaultContext(context)
+	const context = silentOutput()
 	const other = silentContext()
 	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
+	await element.setSinkId({ type: 'none' })
 	element.loop = true
 	await element.play()
 	assert.equal(context._players.size, 1)
@@ -328,11 +361,11 @@ T.test("audio::media::the default output plays next to a stream source", async (
 
 T.test("audio::media::closing one reader leaves the others playing", async (t) => {
 	t.timeout(20e3)
-	const context = silentContext()
-	audio.setDefaultContext(context)
+	const context = silentOutput()
 	const other = silentContext()
 	const third = silentContext()
 	const element = new audio.Audio(Path.join(assets, 'tone.wav'))
+	await element.setSinkId({ type: 'none' })
 	element.loop = true
 	listen(other, other.createMediaStreamSource(element.captureStream()))
 	const read = listen(third, third.createMediaStreamSource(element.captureStream()))
@@ -396,6 +429,84 @@ T.test("audio::media::stream destination and source", async (t) => {
 	await context.close()
 })
 
+T.test("audio::media::stream destination resamples into contexts with other rates", async (t) => {
+	t.timeout(20e3)
+	const producer = silentContext()
+	const oscillator = producer.createOscillator()
+	oscillator.frequency.value = 1000
+	const destination = producer.createMediaStreamDestination()
+	oscillator.connect(destination)
+	oscillator.start()
+
+	const consumers = [ 32000, 44100, RATE, 96000 ].map((sampleRate) => {
+		const context = new audio.AudioContext({ sinkId: { type: 'none' }, sampleRate })
+		const read = listen(context, context.createMediaStreamSource(destination.stream))
+		return { context, read }
+	})
+
+	await sleep(1000)
+	for (const { context, read } of consumers) {
+		const data = read()
+		const rate = context.sampleRate
+		near(dominantFrequency(data, rate, { size: 16384 }), 1000, 2 * rate / 16384, `frequency at ${rate}`)
+		near(rms(data), Math.SQRT1_2, 0.02, `rms at ${rate}`)
+		let jump = 0
+		for (let i = 1; i < data.length - 1; i++) { jump = Math.max(jump, Math.abs(data[i + 1] - 2 * data[i] + data[i - 1])) }
+		assert.ok(jump < 4 * (2 * Math.PI * 1000 / rate) ** 2, `discontinuity ${jump} at ${rate}`)
+	}
+
+	for (const { context } of consumers) { await context.close() }
+	await producer.close()
+})
+
+T.test("audio::media::a stream destination track has a feed", async (t) => {
+	t.timeout(20e3)
+	const context = silentContext()
+	const oscillator = context.createOscillator()
+	oscillator.frequency.value = 1000
+	const destination = context.createMediaStreamDestination()
+	oscillator.connect(destination)
+	oscillator.start()
+	const [ track ] = destination.stream.getAudioTracks()
+	assert.ok(track.feed instanceof SharedArrayBuffer)
+
+	const reader = M.createAudioFeedReader(track.feed, { sampleRate: RATE })
+	await sleep(500)
+	const data = new Float32Array(8192)
+	await reader.wait(data.length)
+	assert.equal(reader.readInto([ data ]), data.length)
+	near(dominantFrequency(data, RATE, { size: 8192 }), 1000, 2 * RATE / 8192, 'frequency')
+	near(rms(data), Math.SQRT1_2, 0.05, 'rms')
+
+	track.stop()
+	reader.close()
+	await context.close()
+})
+
+T.test("audio::media::an element plays a stream destination", async (t) => {
+	t.timeout(20e3)
+	const producer = silentContext()
+	const oscillator = producer.createOscillator()
+	oscillator.frequency.value = 1000
+	const destination = producer.createMediaStreamDestination()
+	oscillator.connect(destination)
+	oscillator.start()
+
+	const element = new audio.Audio()
+	element.srcObject = destination.stream
+	const consumer = silentContext()
+	const read = listen(consumer, consumer.createMediaElementSource(element))
+	await element.play()
+	await sleep(1000)
+	const data = read()
+	near(dominantFrequency(data, RATE, { size: 16384 }), 1000, 2 * RATE / 16384, 'frequency')
+	near(rms(data), Math.SQRT1_2, 0.05, 'rms')
+
+	element.pause()
+	await consumer.close()
+	await producer.close()
+})
+
 T.test("audio::media::devices", async (t) => {
 	t.timeout(20e3)
 	const devices = audio.getMediaDevices()
@@ -423,6 +534,7 @@ T.test("audio::media::devices", async (t) => {
 	analyser.getFloatTimeDomainData(data)
 	assert.ok(data.every(Number.isFinite))
 	const track = stream.getAudioTracks()[0]
+	assert.ok(track.feed instanceof SharedArrayBuffer)
 	const clone = track.clone()
 	track.stop()
 	assert.equal(clone.readyState, 'live')
@@ -430,4 +542,69 @@ T.test("audio::media::devices", async (t) => {
 	assert.equal(track.readyState, 'ended')
 	assert.equal(clone.readyState, 'ended')
 	await context.close()
+})
+
+const DEVICES = [ { id: 'default', device: null }, { id: 'recording:1', device: { id: 1 } }, { id: 'recording:2', device: { id: 2 } } ]
+
+const overconstrained = (constraints, constraint) => {
+	let thrown = null
+	try { selectRecording(constraints, DEVICES) }
+	catch (error) { thrown = error }
+	assert.ok(thrown !== null, 'expected OverconstrainedError')
+	assert.equal(thrown.name, 'OverconstrainedError')
+	assert.ok(thrown instanceof DOMException)
+	assert.equal(thrown.constraint, constraint)
+}
+
+T.test("audio::media::recording constraints", () => {
+	const pick = (constraints) => {
+		const { id, channels, sampleRate } = selectRecording(constraints, DEVICES)
+		return { id, channels, sampleRate }
+	}
+
+	assert.deepEqual(pick({}), { id: 'default', channels: 1, sampleRate: 48000 })
+	assert.equal(pick({ deviceId: 'recording:2' }).id, 'recording:2')
+	assert.equal(pick({ deviceId: 'nope' }).id, 'default')
+	assert.equal(pick({ deviceId: [ 'nope', 'recording:1' ] }).id, 'recording:1')
+	assert.equal(pick({ deviceId: { exact: 'recording:1' } }).id, 'recording:1')
+	assert.equal(pick({ deviceId: { exact: '' } }).id, 'default')
+	assert.equal(pick({ deviceId: { exact: [ 'nope', 'recording:2' ] } }).id, 'recording:2')
+	overconstrained({ deviceId: { exact: 'nope' } }, 'deviceId')
+
+	assert.equal(pick({ channelCount: 2 }).channels, 2)
+	assert.equal(pick({ channelCount: 20 }).channels, 8)
+	assert.equal(pick({ channelCount: 0 }).channels, 1)
+	assert.equal(pick({ channelCount: { ideal: 6, max: 4 } }).channels, 4)
+	assert.equal(pick({ channelCount: { min: 3 } }).channels, 3)
+	assert.equal(pick({ channelCount: { exact: 8 } }).channels, 8)
+	overconstrained({ channelCount: { exact: 9 } }, 'channelCount')
+	overconstrained({ channelCount: { min: 4, max: 2 } }, 'channelCount')
+	overconstrained({ channelCount: { min: 2.2, max: 2.8 } }, 'channelCount')
+
+	assert.equal(pick({ sampleRate: 44100 }).sampleRate, 48000)
+	assert.equal(pick({ sampleRate: { min: 44100, max: 96000 } }).sampleRate, 48000)
+	overconstrained({ sampleRate: { exact: 44100 } }, 'sampleRate')
+	overconstrained({ sampleRate: { max: 44100 } }, 'sampleRate')
+
+	assert.deepEqual(pick({ advanced: [ { channelCount: 2 } ] }), { id: 'default', channels: 2, sampleRate: 48000 })
+	assert.equal(pick({ advanced: [ { deviceId: 'nope' }, { deviceId: 'recording:2' } ] }).id, 'recording:2')
+	assert.equal(pick({ advanced: [ { channelCount: 9 }, { channelCount: { min: 5 } } ] }).channels, 5)
+	assert.equal(pick({ channelCount: { max: 2 }, advanced: [ { channelCount: 4 } ] }).channels, 1)
+})
+
+T.test("audio::media::recording constraints are copied", () => {
+	const constraints = { deviceId: [ 'a' ], channelCount: { ideal: 2, other: 1 }, echoCancellation: true, advanced: [ { sampleRate: 48000 }, 5 ] }
+	const copy = copyConstraints(constraints)
+	assert.deepEqual(copy, { deviceId: [ 'a' ], channelCount: { ideal: 2 }, advanced: [ { sampleRate: 48000 } ] })
+	assert.ok(copy.deviceId !== constraints.deviceId)
+})
+
+T.test("audio::media::getUserMedia rejects impossible constraints", async (t) => {
+	t.timeout(20e3)
+	const devices = audio.getMediaDevices()
+	assert.deepEqual(devices.getSupportedConstraints(), { deviceId: true, channelCount: true, sampleRate: true })
+	const expected = require('@kmamal/sdl').audio.isAvailable() ? 'OverconstrainedError' : 'NotFoundError'
+	await rejectsName(devices.getUserMedia({ audio: { deviceId: { exact: 'nope' } } }), expected)
+	await rejectsName(devices.getUserMedia({ audio: { channelCount: { exact: 9 } } }), expected)
+	await rejectsName(devices.getUserMedia({ audio: { sampleRate: { exact: 44100 } } }), expected)
 })

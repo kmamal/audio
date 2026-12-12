@@ -65,4 +65,4 @@ const resampleChannel = (source, from, to) => {
 	return out
 }
 
-module.exports = { resampleChannel }
+module.exports = { HALF_TAPS, TAPS, PHASES, getKernel, resampleChannel }

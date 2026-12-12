@@ -1,4 +1,4 @@
-const { invalidStateError } = require('../errors')
+const { invalidStateError, notFoundError } = require('../errors')
 
 const holders = new WeakMap()
 const streams = new FinalizationRegistry((stop) => { stop() })
@@ -17,21 +17,33 @@ const feedId = (feed) => {
 
 const elementSources = new WeakSet()
 
-const playMediaStream = (stream, context) => {
-	const track = stream?.getAudioTracks?.().find((item) => item.feed instanceof SharedArrayBuffer)
-	if (track === undefined) { throw new TypeError("stream must have an audio track with a feed") }
-	if (context !== undefined) {
+const outputs = new Map()
+
+const outputFor = (sinkId) => {
+	const key = JSON.stringify(sinkId)
+	let context = outputs.get(key)
+	if (context === undefined || context._target === 'closed') {
 		const { AudioContext } = require('../context/audio-context')
-		if (!(context instanceof AudioContext)) { throw new TypeError("context must be an AudioContext") }
+		context = new AudioContext({ sinkId })
+		outputs.set(key, context)
 	}
+	return context
+}
+
+const checkSinkId = (sinkId) => {
+	const { normalizeSinkId, lookupDevice } = require('../context/audio-context')
+	const normalized = normalizeSinkId(sinkId)
+	if (typeof normalized === 'string' && lookupDevice(normalized) === undefined) {
+		throw notFoundError(`no playback device matches ${normalized}`)
+	}
+	return normalized
+}
+
+const playDefault = (stream, sinkId) => {
+	const [ track ] = stream.getAudioTracks()
 	const { feed, control } = track
-	if (elementSources.has(feed)) { return () => {} }
-	holders.get(feed)?.stop()
-	let target = context
-	if (target === undefined) {
-		const { getDefaultContext } = require('../context/default')
-		target = getDefaultContext()
-	}
+	if (holders.has(feed) || elementSources.has(feed)) { return }
+	const target = outputFor(sinkId)
 	const id = feedId(feed)
 	target._playFeed({ feed, control }, id)
 	const entry = { stop: null }
@@ -42,13 +54,14 @@ const playMediaStream = (stream, context) => {
 	}
 	holders.set(feed, entry)
 	streams.register(stream, entry.stop)
-	return entry.stop
 }
 
-const playDefault = (stream) => {
+const moveDefault = (stream, sinkId) => {
 	const [ track ] = stream.getAudioTracks()
-	if (holders.has(track.feed)) { return }
-	playMediaStream(stream)
+	const entry = holders.get(track.feed)
+	if (entry === undefined) { return }
+	entry.stop()
+	playDefault(stream, sinkId)
 }
 
 const checkFree = (feed) => {
@@ -63,8 +76,10 @@ const takeFeed = (feed) => {
 
 module.exports = {
 	feedId,
-	playMediaStream,
+	outputFor,
+	checkSinkId,
 	playDefault,
+	moveDefault,
 	checkFree,
 	takeFeed,
 }

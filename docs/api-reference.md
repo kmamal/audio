@@ -2,6 +2,10 @@
 
 ## Contents
 
+- [Sink IDs](#sink-ids)
+- [Options](#options)
+  - [resolve(src)](#resolvesrc)
+  - [fetch(url, init)](#fetchurl-init)
 - [API](#api)
   - [class BaseAudioContext](#class-baseaudiocontext)
   - [class AudioContext](#class-audiocontext)
@@ -51,11 +55,64 @@
   - [class HTMLVideoElement](#class-htmlvideoelement)
   - [class HTMLMediaElement](#class-htmlmediaelement)
   - [class MediaError](#class-mediaerror)
-  - [playMediaStream(stream[, context])](#playmediastreamstream-context)
-  - [getDefaultContext()](#getdefaultcontext)
-  - [setDefaultContext(context)](#setdefaultcontextcontext)
-  - [decodeAudio(data)](#decodeaudiodata)
 - [Threads](#threads)
+
+## Sink IDs
+
+The `sinkId` of an [`AudioContext`](#class-audiocontext), [`Audio`](#class-audio) or [`Video`](#class-video) picks the device it plays to:
+
+- `''` or `'default'` plays to the system's default playback device.
+- `'playback:<id>'` plays to a specific device, where `<id>` is SDL's id for the device.
+  These are the `deviceId`s that [`enumerateDevices()`](#class-mediadevices) returns for `audiooutput` devices.
+  Unlike the random per-origin ids of browsers, they are the same in every process and can be hard-coded.
+- `{ type: 'none' }` plays to no device, so the sound is rendered in real time and then discarded.
+
+Recording devices have ids of the same form, `'default'` or `'recording:<id>'`.
+They are the `deviceId`s that `enumerateDevices()` returns for `audioinput` devices, and `getUserMedia()` accepts them in its `deviceId` constraint.
+
+## Options
+
+The [`Audio`](#class-audio) and [`Video`](#class-video) classes can be directly constructed using the `new` operator and passing an `options` object at the end, for example `new Audio(src, options)` and `new Video(options)`.
+The options of [`AudioContext`](#class-audiocontext) and [`OfflineAudioContext`](#class-offlineaudiocontext) take the same two functions, which they use for the modules of [`audioWorklet.addModule()`](#class-audioworklet).
+
+- `options: <object>`
+  - [`resolve(src): <function>`](#resolvesrc) Decides which sources are local files. Default: paths and `file:` URLs are local
+  - [`fetch(url, init): <function>`](#fetchurl-init) Loads the sources that are not local files. Default: the global Node.js `fetch`
+
+**Example:**
+
+```js
+const video = new Video({
+	resolve: (src) => src.startsWith('assets/') ? Path.join(assetDir, src.slice(7)) : null,
+	fetch: (url, init) => fetch(url, { ...init, headers: { ...init.headers, authorization: token } }),
+})
+video.src = 'assets/movie.webm'
+```
+
+### `resolve(src)`
+
+- `src: <string>` The element's `src`, exactly as it was set.
+- Returns: `<string>|<null>` The path of a local file, or `null` for a source that has to be fetched.
+
+Called each time the element starts loading a source.
+A local file is opened by path and read on the decoder's thread, while any other source goes through [`fetch`](#fetchurl-init).
+
+By default `file:` URLs and everything that is not an `http:`, `https:`, `data:` or `blob:` URL are paths.
+Paths are percent-decoded when they can be, and relative paths are resolved against the working directory.
+
+### `fetch(url, init)`
+
+- `url: <string>` The element's `src`, exactly as it was set.
+- `init: <object>`
+  - `headers: <object>` Holds a `Range` header, such as `bytes=0-`.
+  - `signal: <AbortSignal>` Aborts the request when a seek starts a new one or the source is unloaded.
+- Returns: `<Promise<Response>>` A `Response`, or any object with its `ok`, `status` and `headers.get()`, and either `body` or `arrayBuffer()`.
+
+Called to load a source that [`resolve`](#resolvesrc) did not turn into a path, first from the start and then again from the offset of each seek outside the downloaded part.
+It should honour `Range` requests: a `206` response with a `Content-Range` header makes the whole file seekable, while a `200` response is played as a stream, as described under the [`HTMLMediaElement`](https://github.com/kmamal/media-elements/tree/main/docs/api-reference.md#class-htmlmediaelement) of `@kmamal/media-elements`.
+
+A context calls `resolve` with the URL passed to `addModule()`, and the `import`s of its modules are resolved against the module's own URL without it.
+A context calls `fetch` with only a `url` to load the `http:` and `https:` modules and `import`s, and reads the `ok`, `status` and `text()` of the response.
 
 ## API
 
@@ -67,16 +124,15 @@ Works like [`BaseAudioContext` in the browser](https://developer.mozilla.org/en-
 
 Works like [`AudioContext` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/AudioContext) with the following exceptions:
 
+- Its options also take the extra fields described in [Options](#options).
+- Its `sinkId` takes the values described in [Sink IDs](#sink-ids).
 - There is no autoplay policy, so it starts `running` as soon as it is created.
-- Playback device ids are `default` or `playback:<id>`, where `<id>` is SDL's id for the device, so unlike the random per-origin ids of browsers they are the same in every process and can be hard-coded.
-- Its options also take `fetch(url, init)`, which loads `http:` and `https:` URLs for [`audioWorklet.addModule()`](#class-audioworklet) and must return a `Response`.
-  By default it is the global Node.js `fetch`.
 
 ### `class OfflineAudioContext`
 
 Works like [`OfflineAudioContext` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/OfflineAudioContext) with the following exceptions:
 
-- Its options also take `fetch`, like those of [`AudioContext`](#class-audiocontext).
+- Its options also take the extra fields described in [Options](#options).
 
 ### `class OfflineAudioCompletionEvent`
 
@@ -92,7 +148,7 @@ Works like [`AudioRenderCapacityEvent` in the spec](https://webaudio.github.io/w
 
 ### `class AudioPlaybackStats`
 
-Works like [`AudioPlaybackStats` in the spec](https://webaudio.github.io/web-audio-api/#AudioPlaybackStats).
+Works like [`AudioPlaybackStats` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/AudioPlaybackStats).
 
 ### `class AudioNode`
 
@@ -144,13 +200,11 @@ Works like [`MediaElementAudioSourceNode` in the browser](https://developer.mozi
 
 ### `class MediaStreamAudioSourceNode`
 
-Works like [`MediaStreamAudioSourceNode` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/MediaStreamAudioSourceNode) with the following exceptions:
-
-- The stream of a `MediaStreamAudioDestinationNode` is not resampled when the two contexts have different sample rates.
+Works like [`MediaStreamAudioSourceNode` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/MediaStreamAudioSourceNode).
 
 ### `class MediaStreamTrackAudioSourceNode`
 
-Works like [`MediaStreamTrackAudioSourceNode` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/MediaStreamTrackAudioSourceNode) with the exceptions of [`MediaStreamAudioSourceNode`](#class-mediastreamaudiosourcenode).
+Works like [`MediaStreamTrackAudioSourceNode` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/MediaStreamTrackAudioSourceNode).
 
 ### `class MediaStreamAudioDestinationNode`
 
@@ -208,10 +262,7 @@ Works like [`WaveShaperNode` in the browser](https://developer.mozilla.org/en-US
 
 Works like [`AudioWorklet` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorklet) with the following exceptions:
 
-- `addModule()` and the `import`s of its modules load `http:` and `https:` URLs through the `fetch` option of the context.
-  It also takes local paths, which are relative to the working directory.
-- In an `OfflineAudioContext`, which renders on your own thread, modules that use `import` or `export` only get their own realm under `node --experimental-vm-modules`.
-  Without the flag they still get their own module instances, processors and `port`, but share `globalThis` and the built-in prototypes with your code, and can only `import` from `file:` and `data:` URLs.
+- `addModule()` and the `import`s of its modules load local files and URLs through the [`resolve`](#resolvesrc) and [`fetch`](#fetchurl-init) options of the context.
 
 ### `class AudioWorkletNode`
 
@@ -219,9 +270,7 @@ Works like [`AudioWorkletNode` in the browser](https://developer.mozilla.org/en-
 
 ### `class ScriptProcessorNode`
 
-Works like [`ScriptProcessorNode` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/ScriptProcessorNode) with the following exceptions:
-
-- The output of `onaudioprocess` is played at the event's `playbackTime`, one buffer after the input was collected, and a buffer that arrives after that time is dropped.
+Works like [`ScriptProcessorNode` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/ScriptProcessorNode).
 
 ### `class AudioProcessingEvent`
 
@@ -235,10 +284,8 @@ Returns the [`MediaDevices`](#class-mediadevices) object, which browsers have as
 
 Works like [`MediaDevices` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices) with the following exceptions:
 
+- Device ids are described in [Sink IDs](#sink-ids).
 - There are no permission prompts, so `enumerateDevices()` always returns labels and `getUserMedia()` opens the microphone at once.
-- Recording device ids are `default` or `recording:<id>`, where `<id>` is SDL's id for the device, so unlike the random per-origin ids of browsers they are the same in every process and can be hard-coded.
-- Only audio is captured, and a `video` constraint rejects.
-- Microphone tracks honour only the `deviceId` and `channelCount` constraints, with up to 8 channels.
 
 ### `class MediaStream`
 
@@ -246,16 +293,12 @@ The [`MediaStream`](https://github.com/kmamal/media-elements/tree/main/docs/api-
 
 ### `class MediaStreamTrack`
 
-The [`MediaStreamTrack`](https://github.com/kmamal/media-elements/tree/main/docs/api-reference.md#class-mediastreamtrack) of `@kmamal/media-elements`, with the following additions:
-
-- Tracks from the microphone and from a `MediaStreamAudioDestinationNode` have `feed` and `control` set to `null`.
+The [`MediaStreamTrack`](https://github.com/kmamal/media-elements/tree/main/docs/api-reference.md#class-mediastreamtrack) of `@kmamal/media-elements`.
 
 ### `class Audio`
 
-Works like the [`Audio`](https://github.com/kmamal/media-elements/tree/main/docs/api-reference.md#class-audio) of `@kmamal/media-elements` with the following exceptions:
-
-- Each `play()` plays it through the [default context](#getdefaultcontext), on the default playback device, unless `createMediaElementSource()` has rerouted its sound, or [`playMediaStream()`](#playmediastreamstream-context) already plays it.
-- Its `currentTime` follows what its context has played.
+Works like the [`Audio`](https://github.com/kmamal/media-elements/tree/main/docs/api-reference.md#class-audio) of `@kmamal/media-elements`, but also plays its sound, to the device chosen with `setSinkId()` (see [Sink IDs](#sink-ids)).
+Its options take `resolve` and `fetch`, described in [Options](#options).
 
 ### `class HTMLAudioElement`
 
@@ -263,7 +306,7 @@ The [`HTMLAudioElement`](https://github.com/kmamal/media-elements/tree/main/docs
 
 ### `class Video`
 
-Works like the [`Video`](https://github.com/kmamal/media-elements/tree/main/docs/api-reference.md#class-video) of `@kmamal/media-elements` with the same exceptions as [`Audio`](#class-audio).
+Works like the [`Video`](https://github.com/kmamal/media-elements/tree/main/docs/api-reference.md#class-video) of `@kmamal/media-elements` and plays its sound like [`Audio`](#class-audio).
 
 ### `class HTMLVideoElement`
 
@@ -277,37 +320,13 @@ The [`HTMLMediaElement`](https://github.com/kmamal/media-elements/tree/main/docs
 
 The [`MediaError`](https://github.com/kmamal/media-elements/tree/main/docs/api-reference.md#class-mediaerror) of `@kmamal/media-elements`.
 
-### `playMediaStream(stream[, context])`
-
-Plays the first audio track of `stream` that has a `feed`, such as that of `element.captureStream()`, into `context`, which must be an `AudioContext` and defaults to the [default context](#getdefaultcontext).
-Returns a function that stops it.
-A second call for the same feed stops the first, and a call for a feed that a `MediaElementAudioSourceNode` holds does nothing.
-It keeps playing while the element is paused, and stops when the stream is garbage-collected.
-
-### `getDefaultContext()`
-
-Returns the `AudioContext` that `Audio` elements play through, and creates a new one if there is none or it was closed.
-
-### `setDefaultContext(context)`
-
-Replaces the context that [`getDefaultContext()`](#getdefaultcontext) returns, and `null` makes the next `getDefaultContext()` create a fresh one.
-
-### `decodeAudio(data)`
-
-Decodes an `ArrayBuffer` or a view of one, and resolves to `{ channelData, sampleRate }`, with one `Float32Array` per channel at the file's own sample rate.
-Unlike `decodeAudioData()`, it needs no context and does not resample.
-
 ## Threads
 
-All `AudioContext`s of a thread render on a shared background thread, and the `AudioWorklet` processors run there too.
-Your code, including `onaudioprocess` of a `ScriptProcessorNode`, runs on your own thread.
-An `OfflineAudioContext` renders on the thread that created it.
-
-To use contexts in a worker, the main thread must require `@kmamal/sdl` before the worker opens a device:
+To use `@kmamal/audio` in a worker, the main thread must also first require `@kmamal/audio`:
 
 ```js
 // main.js
-require('@kmamal/sdl')
+require('@kmamal/audio')
 const { Worker } = require('node:worker_threads')
 new Worker('./synth.js')
 

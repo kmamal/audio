@@ -21,6 +21,7 @@ export interface AudioContextOptions {
 	sinkId?: string | AudioSinkOptions
 	renderSizeHint?: AudioContextRenderSizeCategory | number
 	fetch?: ((url: string | URL, init?: RequestInit) => Promise<Response>) | null
+	resolve?: ((src: string) => string | null) | null
 }
 
 export interface OfflineAudioContextOptions {
@@ -29,6 +30,7 @@ export interface OfflineAudioContextOptions {
 	sampleRate: number
 	renderSizeHint?: AudioContextRenderSizeCategory | number
 	fetch?: ((url: string | URL, init?: RequestInit) => Promise<Response>) | null
+	resolve?: ((src: string) => string | null) | null
 }
 
 export interface AudioTimestamp {
@@ -542,14 +544,21 @@ export interface MediaDeviceInfo {
 	readonly label: string
 }
 
+export type ConstrainDOMString = string | string[] | { exact?: string | string[], ideal?: string | string[] }
+export type ConstrainULong = number | { exact?: number, ideal?: number, min?: number, max?: number }
+
 export interface MediaTrackConstraintSet {
-	deviceId?: string | { exact?: string, ideal?: string }
-	channelCount?: number | { exact?: number, ideal?: number }
-	sampleRate?: number | { exact?: number, ideal?: number }
+	deviceId?: ConstrainDOMString
+	channelCount?: ConstrainULong
+	sampleRate?: ConstrainULong
+}
+
+export interface MediaTrackConstraints extends MediaTrackConstraintSet {
+	advanced?: MediaTrackConstraintSet[]
 }
 
 export interface MediaStreamConstraints {
-	audio?: boolean | MediaTrackConstraintSet
+	audio?: boolean | MediaTrackConstraints
 	video?: false
 }
 
@@ -565,20 +574,14 @@ export type { MediaElementOptions, MediaStreamTrackState, MediaTrackSettings } f
 
 export class Audio extends HTMLAudioElement {
 	constructor(src?: string, options?: MediaElementOptions)
+	readonly sinkId: string | AudioSinkOptions
+	setSinkId(sinkId: string | AudioSinkOptions): Promise<void>
 }
 
 export class Video extends HTMLVideoElement {
 	constructor(options?: MediaElementOptions)
-}
-
-export function playMediaStream(stream: MediaStream, context?: AudioContext): () => void
-
-export interface DecodedAudio {
-	channelData: Float32Array[]
-	sampleRate: number
+	readonly sinkId: string | AudioSinkOptions
+	setSinkId(sinkId: string | AudioSinkOptions): Promise<void>
 }
 
 export function getMediaDevices(): MediaDevices
-export function getDefaultContext(): AudioContext
-export function setDefaultContext(context: AudioContext | null): void
-export function decodeAudio(data: ArrayBuffer | ArrayBufferView): Promise<DecodedAudio>

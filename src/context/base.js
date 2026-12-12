@@ -5,7 +5,7 @@ const { PeriodicWave } = require('../periodic-wave')
 const { AudioWorklet } = require('../worklet')
 const { decode } = require('../decode')
 const { sharedFloat64 } = require('../remote/shared')
-const { checkFetch } = require('../config')
+const { checkFetch, checkResolve } = require('../config')
 const { CLOCK_SLOTS } = require('./clock')
 const { HRTFDatabase } = require('../dsp/hrtf')
 const { encodingError, indexSizeError, notSupportedError, toUnsignedLong } = require('../errors')
@@ -45,9 +45,10 @@ const resolveRenderQuantum = (hint, sampleRate) => {
 }
 
 class BaseAudioContext extends EventTarget {
-	constructor ({ sampleRate, destination, renderSizeHint, fetch }) {
+	constructor ({ sampleRate, destination, renderSizeHint, fetch, resolve }) {
 		super()
 		this._fetch = checkFetch(fetch)
+		this._resolve = checkResolve(resolve)
 		this._sampleRate = checkSampleRate(sampleRate)
 		this._quantum = resolveRenderQuantum(renderSizeHint, this._sampleRate)
 		this._clock = sharedFloat64(CLOCK_SLOTS)

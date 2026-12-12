@@ -47,6 +47,32 @@ T.test("audio::worklet::validation", async (t) => {
 	throwsName(() => new audio.AudioWorkletNode(context, 'gain-processor', { outputChannelCount: [ 0 ] }), 'NotSupportedError')
 })
 
+T.test("audio::worklet::the resolve option of the context", async (t) => {
+	t.timeout(10e3)
+	throwsName(() => new audio.OfflineAudioContext({ length: 128, sampleRate: RATE, resolve: 42 }), 'TypeError')
+	throwsName(() => new audio.AudioContext({ sinkId: { type: 'none' }, resolve: 42 }), 'TypeError')
+
+	const asked = []
+	const resolve = (src) => {
+		asked.push(src)
+		return src.startsWith('assets/') ? Path.join(fixtures, src.slice(7)) : null
+	}
+	const fetch = () => Promise.resolve(new Response("registerProcessor('fetched', class extends AudioWorkletProcessor { process () { return true } })"))
+
+	const offline = new audio.OfflineAudioContext({ length: 128, sampleRate: RATE, resolve, fetch })
+	await offline.audioWorklet.addModule('assets/gain-processor.js')
+	await offline.audioWorklet.addModule('http://modules.test/fetched.js')
+	await rejectsName(offline.audioWorklet.addModule('other/gain-processor.js'), 'AbortError')
+	assert.deepEqual(asked, [ 'assets/gain-processor.js', 'http://modules.test/fetched.js', 'other/gain-processor.js' ])
+	assert.doesNotThrow(() => new audio.AudioWorkletNode(offline, 'gain-processor'))
+	assert.doesNotThrow(() => new audio.AudioWorkletNode(offline, 'fetched'))
+
+	const context = new audio.AudioContext({ sinkId: { type: 'none' }, resolve })
+	await context.audioWorklet.addModule('assets/gain-processor.js')
+	assert.doesNotThrow(() => new audio.AudioWorkletNode(context, 'gain-processor'))
+	await context.close()
+})
+
 T.test("audio::worklet::each context has its own scope", async (t) => {
 	t.timeout(10e3)
 	const a = new audio.OfflineAudioContext(1, 256, RATE)
@@ -63,8 +89,8 @@ T.test("audio::worklet::each context has its own scope", async (t) => {
 	await a.audioWorklet.addModule(module(1))
 	await b.audioWorklet.addModule(module(2))
 	await rejectsName(a.audioWorklet.addModule(module(3)), 'NotSupportedError')
-	new audio.AudioWorkletNode(a, 'same-name').connect(a.destination)
-	new audio.AudioWorkletNode(b, 'same-name').connect(b.destination)
+	assert.doesNotThrow(() => new audio.AudioWorkletNode(a, 'same-name').connect(a.destination))
+	assert.doesNotThrow(() => new audio.AudioWorkletNode(b, 'same-name').connect(b.destination))
 	const [ outA, outB ] = await Promise.all([ a.startRendering(), b.startRendering() ])
 	assert.equal(outA.getChannelData(0)[200], 1)
 	assert.equal(outB.getChannelData(0)[200], 102)
@@ -115,9 +141,13 @@ T.test("audio::worklet::a throwing message handler does not stop the processor",
 	assert.deepEqual(info, { isPort: true, hasOn: 'function' })
 	let errors = 0
 	node.onprocessorerror = () => { errors++ }
-	const { error } = console
-	const reported = []
-	console.error = (value) => { reported.push(value) }
+	const { write } = process.stderr
+	let reported = ''
+	process.stderr.write = (chunk, ...rest) => {
+		if (!String(chunk).includes('handler failed')) { return write.call(process.stderr, chunk, ...rest) }
+		reported += String(chunk)
+		return true
+	}
 	try {
 		node.port.postMessage('boom')
 		let last = 0
@@ -127,11 +157,10 @@ T.test("audio::worklet::a throwing message handler does not stop the processor",
 		assert.equal(last, 48000 / 128)
 	}
 	finally {
-		console.error = error
+		process.stderr.write = write
 	}
 	assert.equal(errors, 0)
-	assert.equal(reported.length, 1)
-	assert.equal(reported[0].message, 'handler failed')
+	assert.equal(reported.split('Error: handler failed').length, 2)
 })
 
 T.test("audio::worklet::processorOptions that the scope can not deserialize fail the node", async (t) => {

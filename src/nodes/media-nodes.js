@@ -1,12 +1,19 @@
 const { MediaStream, MediaStreamTrack } = require('@kmamal/media-elements')
+const Decoders = require('@kmamal/media-decoders')
 const { AudioNode } = require('../audio-node')
 const { invalidStateError } = require('../errors')
 const { applyChannelOptions, checkOptions } = require('./options')
 const { copyChannel, makeChannels, zeroChannels } = require('../mixing')
 const { created } = require('../remote/client')
 const { checkFree, takeFeed, feedId } = require('../media/feeds')
+const { StreamReader } = require('../media/stream-reader')
 
 const ELEMENT_FEED = Symbol('elementFeed')
+const DESTINATION_FEED = Symbol('destinationFeed')
+
+const MAX_FEED_CHANNELS = 8
+
+const destinationFeeds = new FinalizationRegistry((feed) => { feed.destroy() })
 
 const checkAudioContext = (context) => {
 	const { AudioContext } = require('../context/audio-context')
@@ -62,12 +69,12 @@ class TrackSourceNode extends AudioNode {
 		this._track = track
 		this._source = null
 		this._silence = makeChannels(1)
-		if (track.feed === null) { return }
+		if (track.feed === null || typeof track._source?._renderTrack === 'function') { return }
 		this._source = context._shareFeed(track, track._feedId ?? feedId(track.feed))
 	}
 
 	_computeActive () {
-		if (this._track.feed !== null) { return true }
+		if (this._source !== null) { return true }
 		return this._track.readyState === 'live' && this._track.enabled
 	}
 
@@ -127,13 +134,23 @@ class MediaStreamAudioDestinationNode extends AudioNode {
 	constructor (context, rawOptions) {
 		checkAudioContext(context)
 		const options = checkOptions(rawOptions, 'MediaStreamAudioDestinationNode')
+		let feed = options[DESTINATION_FEED]
 		super(context, { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 2, channelCountMode: 'explicit' })
+		if (feed === undefined) {
+			const owned = Decoders.createAudioFeed()
+			destinationFeeds.register(this, owned)
+			feed = owned.buffer
+		}
+		this._feed = feed
+		this._writer = null
 		this._rendered = this._inputMixes[0]
-		this._track = new MediaStreamTrack({ kind: 'audio', label: 'MediaStreamAudioDestinationNode', source: this })
+		this._readers = new Map()
+		this._tracks = new Set()
+		this._track = new MediaStreamTrack({ kind: 'audio', label: 'MediaStreamAudioDestinationNode', source: this, feed })
 		this._stream = new MediaStream([ this._track ])
 		context._addSideNode(this)
 		applyChannelOptions(this, options)
-		created(context, this, 'MediaStreamAudioDestinationNode', [ context, rawOptions ])
+		created(context, this, 'MediaStreamAudioDestinationNode', [ context, rawOptions, feed ])
 		context._remote?.assign(this._track, '_id', this._track.id)
 	}
 
@@ -143,6 +160,27 @@ class MediaStreamAudioDestinationNode extends AudioNode {
 
 	_process (inputs) {
 		this._rendered = inputs[0]
+		for (const [ context, reader ] of this._readers) {
+			if (!reader.write(inputs[0])) { this._readers.delete(context) }
+		}
+		if (this._feed === null) { return }
+		if (this._writer === null) {
+			try { this._writer = Decoders.createAudioFeedWriter(this._feed, { sampleRate: this._context.sampleRate }) }
+			catch (error) {
+				if (error.code !== 'ERR_FEED_DESTROYED') { throw error }
+				this._feed = null
+				return
+			}
+		}
+		this._writer.write(inputs[0].length > MAX_FEED_CHANNELS ? inputs[0].slice(0, MAX_FEED_CHANNELS) : inputs[0])
+	}
+
+	_stopTrack (track) {
+		this._tracks.delete(track)
+		if (this._tracks.size > 0 || this._feed === null) { return }
+		this._feed = null
+		this._writer?.end()
+		this._writer = null
 	}
 
 	_pull () {
@@ -165,12 +203,18 @@ class MediaStreamAudioDestinationNode extends AudioNode {
 
 	_renderTrack (context) {
 		if (context === this._context) { return this._pull() }
-		return this._rendered
+		let reader = this._readers.get(context)
+		if (reader === undefined) {
+			reader = new StreamReader(this._context, context)
+			this._readers.set(context, reader)
+		}
+		return reader.read(context)
 	}
 }
 
 module.exports = {
 	ELEMENT_FEED,
+	DESTINATION_FEED,
 	MediaElementAudioSourceNode,
 	MediaStreamAudioSourceNode,
 	MediaStreamTrackAudioSourceNode,

@@ -6,12 +6,18 @@ setLocalRendering(true)
 const api = require('../api')
 const { SINK_DEVICE, CAPTURE, TWIN } = require('../context/audio-context')
 const { PROCESSOR_PORT, loadModule, snapshotRegistry, setRemoteFetch } = require('../worklet')
-const { RecordingSource } = require('../media/devices')
-const { ELEMENT_FEED } = require('../nodes/media-nodes')
+const { ELEMENT_FEED, DESTINATION_FEED } = require('../nodes/media-nodes')
 const { setSink } = require('./notify')
 const { REF, walk } = require('./tree')
 
 const registry = new Map()
+
+class Transfer {
+	constructor (value, list) {
+		this.value = value
+		this.list = list
+	}
+}
 
 let outbox = []
 let outTransfer = []
@@ -83,8 +89,8 @@ const factories = {
 		track._feedId = state.feedId
 		return track
 	},
-	RecordingSource: ([ options ]) => new RecordingSource(options),
 	MediaElementAudioSourceNode: ([ context, feed ]) => new api.MediaElementAudioSourceNode(context, { [ELEMENT_FEED]: feed }),
+	MediaStreamAudioDestinationNode: ([ context, options, feed ]) => new api.MediaStreamAudioDestinationNode(context, { ...options, [DESTINATION_FEED]: feed }),
 }
 
 const create = (op) => {
@@ -116,6 +122,12 @@ const requests = {
 		await loadModule(context, source, port ?? null)
 		return snapshotRegistry(context)
 	},
+
+	async render ({ context, chunkSize }) {
+		const buffer = await context.startRendering(chunkSize)
+		const channels = buffer._channels
+		return new Transfer({ channels }, channels.map((channel) => channel.buffer))
+	},
 }
 
 const settle = (result) => {
@@ -137,13 +149,17 @@ const apply = (op) => {
 			const target = registry.get(op.id)
 			registry.delete(op.id)
 			if (target instanceof api.AudioContext && target._target !== 'closed') { settle(target.close()) }
+			if (target instanceof api.OfflineAudioContext && target._state !== 'closed' && target._closing === null) { settle(target.close()) }
 		} break
 		case 'hostReply': { hostReply(op) } break
 		case 'request': {
 			Promise.resolve()
 				.then(() => requests[op.type](decode(op.payload)))
 				.then(
-					(result) => { post({ reply: op.id, result }) },
+					(result) => {
+						if (result instanceof Transfer) { post({ reply: op.id, result: result.value }, result.list) }
+						else { post({ reply: op.id, result }) }
+					},
 					(error) => { post({ reply: op.id, error: { name: error?.name, message: error?.message ?? String(error) } }) },
 				)
 		} break

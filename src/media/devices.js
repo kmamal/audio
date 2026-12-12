@@ -1,127 +1,84 @@
 const { MediaStream, MediaStreamTrack } = require('@kmamal/media-elements')
 const { notFoundError, notSupportedError, abortError } = require('../errors')
 const { defineEventHandlers, queueTask } = require('../events')
-const { makeChannels, resizeChannels, zeroChannels } = require('../mixing')
-const { notify } = require('../remote/notify')
+const Decoders = require('@kmamal/media-decoders')
+const { makeChannels } = require('../mixing')
 
-const { loadSDL, findDevice, listDevices } = require('../sdl')
+const { loadSDL, listDevices } = require('../sdl')
+const { RECORDING_RATE, copyConstraints, selectRecording } = require('./constraints')
 
-const PRIME_BLOCKS = 4
+const RECORDING_LATENCY = 0.02
 
 class RecordingSource {
 	constructor ({ device = null, channels = 1 } = {}) {
 		this._device = device
 		this._channels = channels
-		this._stream = null
-		this._context = null
-		this._queue = []
-		this._queuedFrames = 0
-		this._primed = false
-		this._out = makeChannels(channels)
-		this._blockId = -1
 		this._tracks = new Set()
+		this._feed = null
+		this._writer = null
+		this._stream = null
+		this._buffer = Buffer.alloc(0)
+		this._out = []
 	}
 
-	_snapshot () {
-		return { cls: 'RecordingSource', args: [ { device: this._device, channels: this._channels } ] }
-	}
+	get feed () { return this._feed.buffer }
 
-	_open (context) {
+	_open () {
 		const sdl = loadSDL()
-		this._context = context
 		this._stream = sdl.audio.recording.openDevice(this._device, {
 			channels: this._channels,
-			frequency: context.sampleRate,
+			frequency: RECORDING_RATE,
 			format: 'f32',
 			buffered: 512,
+		})
+		this._feed = Decoders.createAudioFeed()
+		this._writer = Decoders.createAudioFeedWriter(this._feed, { sampleRate: RECORDING_RATE, latency: RECORDING_LATENCY })
+		this._stream.on('readable', () => {
+			try { this._read() }
+			catch { this._lost() }
 		})
 		this._stream.on('close', () => { this._lost() })
 		this._stream.play()
 	}
 
-	_lost () {
+	_read () {
+		const stream = this._stream
+		if (stream === null) { return }
+		const available = stream.available
+		if (available <= 0) { return }
+		if (this._buffer.length < available) { this._buffer = Buffer.alloc(available) }
+		const read = stream.getData(this._buffer, available)
+		const channels = this._channels
+		const frames = read / (channels * 4)
+		if (frames === 0) { return }
+		const data = new Float32Array(this._buffer.buffer, this._buffer.byteOffset, frames * channels)
+		if (this._out.length === 0 || this._out[0].length < frames) { this._out = makeChannels(channels, frames) }
+		const out = this._out.map((channel) => channel.subarray(0, frames))
+		for (let i = 0; i < frames; i++) {
+			for (let c = 0; c < channels; c++) { out[c][i] = data[i * channels + c] }
+		}
+		this._writer.write(out)
+	}
+
+	_close () {
 		const stream = this._stream
 		if (stream === null) { return }
 		this._stream = null
 		try { stream.close() }
 		catch {}
-		for (const track of this._tracks) {
-			if (track._end()) { notify(track, 'ended') }
-		}
+		this._writer.end()
+		this._writer = null
+		this._feed.destroy()
 	}
 
-	_drain () {
-		try { this._read() }
-		catch { this._lost() }
-	}
-
-	_read () {
-		const stream = this._stream
-		if (stream === null || stream.closed) { return }
-		const available = stream.available
-		if (available <= 0) { return }
-		const frameSize = this._channels * 4
-		const bytes = available - (available % frameSize)
-		if (bytes <= 0) { return }
-		const buffer = Buffer.alloc(bytes)
-		const read = stream.getData(buffer, bytes)
-		const frames = Math.floor(read / frameSize)
-		if (frames <= 0) { return }
-		this._queue.push({ data: new Float32Array(buffer.buffer, buffer.byteOffset, frames * this._channels), offset: 0 })
-		this._queuedFrames += frames
-	}
-
-	_renderTrack (context) {
-		if (this._blockId === context._blockId && this._context === context) { return this._out }
-		this._blockId = context._blockId
-		const N = context._quantum
-
-		if (this._stream === null && this._context === null) {
-			try { this._open(context) }
-			catch { this._context = context }
-		}
-
-		const out = resizeChannels(this._out, this._channels, N)
-		this._out = out
-		zeroChannels(out)
-
-		this._drain()
-
-		if (!this._primed) {
-			if (this._queuedFrames < PRIME_BLOCKS * N) { return out }
-			this._primed = true
-		}
-
-		if (this._queuedFrames < N) {
-			this._primed = false
-			return out
-		}
-
-		const channels = this._channels
-		let written = 0
-		while (written < N) {
-			const chunk = this._queue[0]
-			const chunkFrames = chunk.data.length / channels - chunk.offset
-			const take = Math.min(chunkFrames, N - written)
-			for (let i = 0; i < take; i++) {
-				const base = (chunk.offset + i) * channels
-				for (let c = 0; c < channels; c++) { out[c][written + i] = chunk.data[base + c] }
-			}
-			chunk.offset += take
-			written += take
-			if (chunk.offset * channels >= chunk.data.length) { this._queue.shift() }
-		}
-		this._queuedFrames -= N
-
-		return out
+	_lost () {
+		this._close()
+		for (const track of this._tracks) { track._end() }
 	}
 
 	_stopTrack (track) {
 		this._tracks.delete(track)
-		if (this._tracks.size === 0 && this._stream !== null && !this._stream.closed) {
-			this._stream.close()
-			this._stream = null
-		}
+		if (this._tracks.size === 0) { this._close() }
 	}
 }
 
@@ -198,31 +155,25 @@ class MediaDevices extends EventTarget {
 		const sdl = loadSDL()
 		if (!sdl.audio.isAvailable()) { throw notFoundError("the audio subsystem is not available") }
 
-		const wanted = audio.deviceId?.exact ?? audio.deviceId?.ideal ?? audio.deviceId
-		let device = findDevice('recording', wanted)
-		if (device === undefined) {
-			if (audio.deviceId?.exact !== undefined) { throw notFoundError(`no recording device matches ${wanted}`) }
-			device = findDevice('recording', 'default')
+		const devices = [ { id: 'default', device: null } ]
+		for (const device of listDevices('recording')) {
+			if (device.id !== null) { devices.push({ id: deviceId('recording', device), device }) }
 		}
-
-		const channelCount = audio.channelCount?.exact ?? audio.channelCount?.ideal ?? audio.channelCount ?? 1
-		const channels = Math.min(Math.max(Number(channelCount) || 1, 1), 8)
+		const { id, device, channels, sampleRate } = selectRecording(audio, devices)
 
 		const source = new RecordingSource({ device, channels })
+		try { source._open() }
+		catch (error) {
+			throw abortError(error.message)
+		}
 		const track = new MediaStreamTrack({
 			kind: 'audio',
 			label: device?.name ?? 'Default',
 			source,
-			settings: { deviceId: device ? deviceId('recording', device) : 'default', channelCount: channels },
+			settings: { deviceId: id, channelCount: channels, sampleRate },
+			constraints: copyConstraints(audio),
+			feed: source.feed,
 		})
-
-		try {
-			const probe = sdl.audio.recording.openDevice(device, { channels, frequency: 48000, format: 'f32' })
-			probe.close()
-		}
-		catch (error) {
-			throw abortError(error.message)
-		}
 
 		return new MediaStream([ track ])
 	}
@@ -239,5 +190,4 @@ const getMediaDevices = () => {
 module.exports = {
 	MediaDevices,
 	getMediaDevices,
-	RecordingSource,
 }

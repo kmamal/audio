@@ -7,7 +7,6 @@
 		"webaudio/the-audio-api/the-audiocontext-interface/suspend-with-navigation.html",
 		"webaudio/the-audio-api/the-audionode-interface/audionode-iframe.window.js",
 		"webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-constructor-no-coop-coep.https.html",
-		"webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html",
 		"webaudio/the-audio-api/the-offlineaudiocontext-interface/offlineaudiocontext-detached-execution-context.html",
 		"webaudio/the-audio-api/the-offlineaudiocontext-interface/startrendering-after-discard.html"
 	],
