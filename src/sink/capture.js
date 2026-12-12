@@ -1,5 +1,8 @@
-class CaptureSink {
+const { Sink } = require('./base')
+
+class CaptureSink extends Sink {
 	constructor ({ capture, onFull, onSuspend }) {
+		super()
 		this.sinkId = { type: 'none' }
 		this.channels = capture.channels
 		this._segments = []
@@ -11,43 +14,48 @@ class CaptureSink {
 		this._held = null
 	}
 
-	addSegment (segment) { this._segments.push(segment) }
+	addSegment (segment) {
+		this._segments.push(segment)
+		this._checkHold()
+	}
 
 	suspendAt (frame) {
 		if (this._suspensions.includes(frame)) { return }
 		this._suspensions.push(frame)
 		this._suspensions.sort((a, b) => a - b)
+		this._checkHold()
 	}
 
 	release (frame) {
 		const index = this._suspensions.indexOf(frame)
 		if (index !== -1) { this._suspensions.splice(index, 1) }
 		if (this._held === frame) { this._held = null }
+		this._checkHold()
 	}
 
-	get drivesPump () { return false }
-	get bufferedFrames () { return 0 }
-	get queuedFrames () {
-		if (this._segments.length === 0) { return Infinity }
+	_reached () {
 		const next = this._suspensions[0]
-		if (next !== undefined && this._written >= next) {
-			if (this._held !== next) {
-				this._held = next
-				this._onSuspend(next)
-			}
-			return Infinity
-		}
+		return next !== undefined && this._written >= next && this._segments.length > 0 ? next : null
+	}
+
+	_checkHold () {
+		const next = this._reached()
+		if (next === null || this._held === next) { return }
+		this._held = next
+		this._onSuspend(next)
+	}
+
+	get queuedFrames () {
+		if (this._reached() !== null || this._segments.length === 0) { return Infinity }
 		return 0
 	}
 
-	get closed () { return false }
-
-	writeBlock (block) {
+	writeBlock (block, frames) {
 		const segment = this._segments[0]
 		if (segment === undefined) { return }
 		const { channels, length } = segment
 		const start = this._offset
-		const count = Math.min(block[0]?.length ?? 0, length - start)
+		const count = Math.min(frames, length - start)
 		if (count <= 0) { return }
 		for (let c = 0; c < channels.length; c++) {
 			const src = block[c]
@@ -61,12 +69,8 @@ class CaptureSink {
 			this._offset = 0
 			this._onFull(segment.id)
 		}
+		this._checkHold()
 	}
-
-	write () {}
-	play () {}
-	pause () {}
-	close () {}
 }
 
 module.exports = { CaptureSink }

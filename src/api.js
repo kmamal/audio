@@ -1,7 +1,3 @@
-const { loadHostSDL } = require('./sdl')
-
-loadHostSDL()
-
 const { BaseAudioContext } = require('./context/base')
 const { AudioContext } = require('./context/audio-context')
 const { AudioPlaybackStats } = require('./context/playback-stats')
@@ -41,30 +37,6 @@ const { AudioWorklet } = require('./worklet')
 const { MediaStream, MediaStreamTrack } = require('@kmamal/media-elements')
 const { MediaDevices, getMediaDevices } = require('./media/devices')
 const { HTMLMediaElement, HTMLAudioElement, HTMLVideoElement, MediaError, Audio, Video } = require('./media/element')
-const { installMirrors } = require('./remote/mirror')
-
-installMirrors([
-	[ AudioNode, [ 'connect', 'disconnect' ], [ 'channelCount', 'channelCountMode', 'channelInterpretation' ] ],
-	[
-		AudioParam,
-		[ 'setValueAtTime', 'linearRampToValueAtTime', 'exponentialRampToValueAtTime', 'setTargetAtTime', 'setValueCurveAtTime', 'cancelScheduledValues', 'cancelAndHoldAtTime' ],
-		[ 'value', 'automationRate' ],
-	],
-	[ AudioScheduledSourceNode, [ 'start', 'stop' ], [] ],
-	[ AudioBufferSourceNode, [ 'start' ], [ 'buffer', 'loop', 'loopStart', 'loopEnd' ] ],
-	[ OscillatorNode, [ 'setPeriodicWave' ], [ 'type' ] ],
-	[ BiquadFilterNode, [], [ 'type' ] ],
-	[ WaveShaperNode, [], [ 'curve', 'oversample' ] ],
-	[ ConvolverNode, [], [ 'normalize' ] ],
-	[
-		PannerNode,
-		[ 'setPosition', 'setOrientation' ],
-		[ 'panningModel', 'distanceModel', 'refDistance', 'maxDistance', 'rolloffFactor', 'coneInnerAngle', 'coneOuterAngle', 'coneOuterGain' ],
-	],
-	[ AudioListener, [ 'setPosition', 'setOrientation' ], [] ],
-	[ MediaStream, [ 'addTrack', 'removeTrack' ], [] ],
-	[ MediaStreamTrack, [ 'stop' ], [ 'enabled' ] ],
-])
 
 module.exports = {
 	BaseAudioContext,

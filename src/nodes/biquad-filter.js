@@ -1,8 +1,8 @@
-const { AudioNode } = require('../audio-node')
+const { AudioNode, NodeProcessor } = require('../audio-node')
 const { AudioParam, defineParamAccessors } = require('../audio-param')
-const { checkEnum, isEnum, invalidAccessError } = require('../errors')
+const { invalidAccessError } = require('../errors')
+const { checkEnum, isEnum } = require('../validate')
 const { applyChannelOptions, applyParamOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 const TYPES = [ 'lowpass', 'highpass', 'bandpass', 'lowshelf', 'highshelf', 'peaking', 'notch', 'allpass' ]
 
@@ -170,21 +170,71 @@ class BiquadFilterNode extends AudioNode {
 		this._gain = new AudioParam(context, { name: 'BiquadFilterNode.gain', defaultValue: 0, maxValue: 1541.273681640625 })
 
 		this._type = 'lowpass'
-		this._states = []
 		this._coefficients = new Float64Array(5)
-		this._table = new Float64Array(5 * context._quantum)
 
 		applyChannelOptions(this, options)
 		applyParamOptions(this, options, [ 'frequency', 'detune', 'Q', 'gain' ])
 		if (options.type !== undefined) { this.type = checkEnum(options.type, TYPES, 'type') }
-		created(context, this, 'BiquadFilterNode', [ context, rawOptions ])
+		this._create('BiquadFilterProcessor', { type: this._type })
 	}
 
 	get type () { return this._type }
 	set type (type) {
 		if (!isEnum(type, TYPES)) { return }
 		this._type = type
+		this._send('_setType', [ type ])
 	}
+
+	getFrequencyResponse (frequencyHz, magResponse, phaseResponse) {
+		if (!(frequencyHz instanceof Float32Array) || !(magResponse instanceof Float32Array) || !(phaseResponse instanceof Float32Array)) {
+			throw new TypeError("getFrequencyResponse() arguments must be Float32Arrays")
+		}
+		if (frequencyHz.length !== magResponse.length || frequencyHz.length !== phaseResponse.length) {
+			throw invalidAccessError("getFrequencyResponse() arrays must have the same length")
+		}
+
+		const sampleRate = this._context.sampleRate
+		const nyquist = sampleRate / 2
+		const f = this.frequency.value * (2 ** (this.detune.value / 1200))
+		const [ b0, b1, b2, a1, a2 ] = coefficients(this._type, f, this.Q.value, this.gain.value, sampleRate, this._coefficients)
+
+		for (let i = 0; i < frequencyHz.length; i++) {
+			const hz = frequencyHz[i]
+			if (hz < 0 || hz > nyquist) {
+				magResponse[i] = NaN
+				phaseResponse[i] = NaN
+				continue
+			}
+			const w = Math.PI * hz / nyquist
+			const c1 = Math.cos(w)
+			const s1 = Math.sin(w)
+			const c2 = Math.cos(2 * w)
+			const s2 = Math.sin(2 * w)
+			const nr = b0 + b1 * c1 + b2 * c2
+			const ni = -(b1 * s1 + b2 * s2)
+			const dr = 1 + a1 * c1 + a2 * c2
+			const di = -(a1 * s1 + a2 * s2)
+			const d = dr * dr + di * di
+			const re = (nr * dr + ni * di) / d
+			const im = (ni * dr - nr * di) / d
+			magResponse[i] = Math.hypot(re, im)
+			phaseResponse[i] = Math.atan2(im, re)
+		}
+	}
+}
+
+defineParamAccessors(BiquadFilterNode, [ 'frequency', 'detune', 'Q', 'gain' ])
+
+class BiquadFilterProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		this._type = init.type
+		this._states = []
+		this._coefficients = new Float64Array(5)
+		this._table = new Float64Array(5 * this._context._quantum)
+	}
+
+	_setType (type) { this._type = type }
 
 	_tailFrames () { return this._context.sampleRate * 0.2 }
 
@@ -281,48 +331,10 @@ class BiquadFilterNode extends AudioNode {
 			state[3] = y2
 		}
 	}
-
-	getFrequencyResponse (frequencyHz, magResponse, phaseResponse) {
-		if (!(frequencyHz instanceof Float32Array) || !(magResponse instanceof Float32Array) || !(phaseResponse instanceof Float32Array)) {
-			throw new TypeError("getFrequencyResponse() arguments must be Float32Arrays")
-		}
-		if (frequencyHz.length !== magResponse.length || frequencyHz.length !== phaseResponse.length) {
-			throw invalidAccessError("getFrequencyResponse() arrays must have the same length")
-		}
-
-		const sampleRate = this._context.sampleRate
-		const nyquist = sampleRate / 2
-		const f = this.frequency.value * (2 ** (this.detune.value / 1200))
-		const [ b0, b1, b2, a1, a2 ] = coefficients(this._type, f, this.Q.value, this.gain.value, sampleRate, this._coefficients)
-
-		for (let i = 0; i < frequencyHz.length; i++) {
-			const hz = frequencyHz[i]
-			if (hz < 0 || hz > nyquist) {
-				magResponse[i] = NaN
-				phaseResponse[i] = NaN
-				continue
-			}
-			const w = Math.PI * hz / nyquist
-			const c1 = Math.cos(w)
-			const s1 = Math.sin(w)
-			const c2 = Math.cos(2 * w)
-			const s2 = Math.sin(2 * w)
-			const nr = b0 + b1 * c1 + b2 * c2
-			const ni = -(b1 * s1 + b2 * s2)
-			const dr = 1 + a1 * c1 + a2 * c2
-			const di = -(a1 * s1 + a2 * s2)
-			const d = dr * dr + di * di
-			const re = (nr * dr + ni * di) / d
-			const im = (ni * dr - nr * di) / d
-			magResponse[i] = Math.hypot(re, im)
-			phaseResponse[i] = Math.atan2(im, re)
-		}
-	}
 }
-
-defineParamAccessors(BiquadFilterNode, [ 'frequency', 'detune', 'Q', 'gain' ])
 
 module.exports = {
 	BiquadFilterNode,
+	BiquadFilterProcessor,
 	coefficients,
 }

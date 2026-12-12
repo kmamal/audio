@@ -1,6 +1,9 @@
 
-class NullSink {
+const { Sink } = require('./base')
+
+class NullSink extends Sink {
 	constructor ({ sampleRate, channels, buffered }) {
+		super()
 		this.sampleRate = sampleRate
 		this.channels = channels
 		this.sinkId = { type: 'none' }
@@ -9,7 +12,6 @@ class NullSink {
 		this._start = null
 		this._paused = true
 		this._pausedAt = 0
-		this._closed = false
 	}
 
 	get bufferedFrames () { return this._buffered }
@@ -24,10 +26,8 @@ class NullSink {
 		return Math.max(this._written - this._elapsedFrames(), 0)
 	}
 
-	get closed () { return this._closed }
-
-	write (interleaved) {
-		this._written += interleaved.length / this.channels
+	writeBlock (block, frames) {
+		this._written += frames
 	}
 
 	play () {
@@ -43,12 +43,6 @@ class NullSink {
 		this._pausedAt = Number(process.hrtime.bigint()) / 1e9
 		this._paused = true
 	}
-
-	clear () {
-		this._written = this._elapsedFrames()
-	}
-
-	close () { this._closed = true }
 }
 
 module.exports = { NullSink }

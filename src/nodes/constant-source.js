@@ -1,7 +1,6 @@
-const { AudioScheduledSourceNode } = require('./scheduled-source')
+const { AudioScheduledSourceNode, ScheduledSourceProcessor } = require('./scheduled-source')
 const { AudioParam, defineParamAccessors } = require('../audio-param')
 const { applyParamOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 class ConstantSourceNode extends AudioScheduledSourceNode {
 	constructor (context, rawOptions) {
@@ -9,9 +8,13 @@ class ConstantSourceNode extends AudioScheduledSourceNode {
 		super(context)
 		this._offset = new AudioParam(context, { name: 'ConstantSourceNode.offset', defaultValue: 1 })
 		applyParamOptions(this, options, [ 'offset' ])
-		created(context, this, 'ConstantSourceNode', [ context, rawOptions ])
+		this._create('ConstantSourceProcessor')
 	}
+}
 
+defineParamAccessors(ConstantSourceNode, [ 'offset' ])
+
+class ConstantSourceProcessor extends ScheduledSourceProcessor {
 	_process () {
 		const context = this._context
 		const N = context._quantum
@@ -27,7 +30,7 @@ class ConstantSourceNode extends AudioScheduledSourceNode {
 			return
 		}
 
-		const offset = this.offset._block()
+		const offset = this._offset._block()
 		const first = Math.max(Math.ceil(this._startFrame - blockStart), 0)
 
 		for (let i = first; i < N; i++) {
@@ -40,6 +43,7 @@ class ConstantSourceNode extends AudioScheduledSourceNode {
 	}
 }
 
-defineParamAccessors(ConstantSourceNode, [ 'offset' ])
-
-module.exports = { ConstantSourceNode }
+module.exports = {
+	ConstantSourceNode,
+	ConstantSourceProcessor,
+}

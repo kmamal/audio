@@ -1,10 +1,14 @@
-const { checkEnum } = require('../errors')
+const { checkEnum } = require('../validate')
 
 const COUNT_MODES = [ 'max', 'clamped-max', 'explicit' ]
 const INTERPRETATIONS = [ 'speakers', 'discrete' ]
 
+const contexts = new WeakSet()
+
+const registerContext = (context) => { contexts.add(context) }
+
 const checkContext = (context) => {
-	if (!context || typeof context !== 'object' || typeof context._renderBlock !== 'function') { throw new TypeError("context must be a BaseAudioContext") }
+	if (!contexts.has(context)) { throw new TypeError("context must be a BaseAudioContext") }
 	return context
 }
 
@@ -32,6 +36,7 @@ module.exports = {
 	applyParamOptions,
 	checkOptions,
 	checkContext,
+	registerContext,
 	COUNT_MODES,
 	INTERPRETATIONS,
 }

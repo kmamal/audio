@@ -1,10 +1,9 @@
-const { AudioNode } = require('../audio-node')
+const { AudioNode, NodeProcessor } = require('../audio-node')
 const { AudioBuffer } = require('../audio-buffer')
 const { notSupportedError } = require('../errors')
 const { buildKernelSet, Kernel, Input, Convolution } = require('../dsp/convolution')
 const { BlockAdapter, BLOCK } = require('../dsp/blocks')
 const { applyChannelOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 const JOBS = {
 	'1x1': [ [ 0, 0, 0 ] ],
@@ -22,17 +21,10 @@ class ConvolverNode extends AudioNode {
 
 		this._buffer = null
 		this._normalize = true
-		this._kernels = null
-		this._inputs2 = []
-		this._convolutions = []
-		this._jobs = null
-		this._tailBlocks = 0
-		this._silence0 = new Float32Array(BLOCK)
-		this._adapter = new BlockAdapter(context._quantum)
 
 		applyChannelOptions(this, options)
 		if (options.disableNormalization !== undefined) { this._normalize = !options.disableNormalization }
-		created(context, this, 'ConvolverNode', [ context, rawOptions === undefined ? undefined : { ...rawOptions, buffer: undefined } ])
+		this._create('ConvolverProcessor')
 		if (options.buffer !== undefined) { this.buffer = options.buffer }
 	}
 
@@ -45,8 +37,6 @@ class ConvolverNode extends AudioNode {
 		if (mode === 'max') { throw notSupportedError("ConvolverNode does not support channelCountMode 'max'") }
 		this._channelCountMode = mode
 	}
-
-	_tailFrames () { return this._kernels === null ? 0 : this._kernels[0].length }
 
 	get normalize () { return this._normalize }
 	set normalize (value) { this._normalize = Boolean(value) }
@@ -65,14 +55,25 @@ class ConvolverNode extends AudioNode {
 
 		this._buffer = buffer
 		const content = buffer._content()
-		this._sendKernels(content === null ? null : buildKernelSet(content, buffer.sampleRate, this._normalize, this._context._remote !== null))
+		this._sendKernels(content === null ? null : buildKernelSet(content, buffer.sampleRate, this._normalize, false))
 	}
 
-	_sendKernels (parts) {
-		const remote = this._context._remote
-		if (remote !== null) { remote.send(this, '_useKernels', [ parts ]) }
-		else { this._useKernels(parts) }
+	_sendKernels (parts) { this._send('_useKernels', [ parts ]) }
+}
+
+class ConvolverProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		this._kernels = null
+		this._inputs2 = []
+		this._convolutions = []
+		this._jobs = null
+		this._tailBlocks = 0
+		this._silence0 = new Float32Array(BLOCK)
+		this._adapter = new BlockAdapter(this._context._quantum)
 	}
+
+	_tailFrames () { return this._kernels === null ? 0 : this._kernels[0].length }
 
 	_useKernels (parts) {
 		this._kernels = parts === null ? null : parts.map((part) => new Kernel(part))
@@ -142,4 +143,7 @@ class ConvolverNode extends AudioNode {
 	}
 }
 
-module.exports = { ConvolverNode }
+module.exports = {
+	ConvolverNode,
+	ConvolverProcessor,
+}

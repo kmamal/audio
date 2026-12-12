@@ -46,12 +46,6 @@ const defaultFetch = async (url, init) => {
 	}
 }
 
-let localRendering = false
-
-const setLocalRendering = (value) => { localRendering = value }
-
-const rendersLocally = () => localRendering
-
 const checkFetch = (fetch) => {
 	if (fetch !== undefined && fetch !== null && typeof fetch !== 'function') { throw new TypeError("fetch must be a function") }
 	return fetch ?? defaultFetch
@@ -66,6 +60,4 @@ module.exports = {
 	defaultFetch,
 	checkFetch,
 	checkResolve,
-	setLocalRendering,
-	rendersLocally,
 }

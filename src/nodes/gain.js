@@ -1,7 +1,6 @@
-const { AudioNode } = require('../audio-node')
+const { AudioNode, NodeProcessor } = require('../audio-node')
 const { AudioParam, defineParamAccessors } = require('../audio-param')
 const { applyChannelOptions, applyParamOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 class GainNode extends AudioNode {
 	constructor (context, rawOptions) {
@@ -10,16 +9,20 @@ class GainNode extends AudioNode {
 		this._gain = new AudioParam(context, { name: 'GainNode.gain', defaultValue: 1 })
 		applyChannelOptions(this, options)
 		applyParamOptions(this, options, [ 'gain' ])
-		created(context, this, 'GainNode', [ context, rawOptions ])
+		this._create('GainProcessor')
 	}
+}
 
+defineParamAccessors(GainNode, [ 'gain' ])
+
+class GainProcessor extends NodeProcessor {
 	_process (inputs) {
 		const input = inputs[0]
 		const N = this._context._quantum
 		const out = this._setOutputChannels(0, input.length)
-		const gain = this.gain._block()
+		const gain = this._gain._block()
 
-		if (this.gain._isConstant()) {
+		if (this._gain._isConstant()) {
 			const g = gain[0]
 			for (let c = 0; c < input.length; c++) {
 				const src = input[c]
@@ -37,6 +40,7 @@ class GainNode extends AudioNode {
 	}
 }
 
-defineParamAccessors(GainNode, [ 'gain' ])
-
-module.exports = { GainNode }
+module.exports = {
+	GainNode,
+	GainProcessor,
+}

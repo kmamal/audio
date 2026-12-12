@@ -1,6 +1,6 @@
 const { CLOCK } = require('./clock')
 const { defineEventHandlers } = require('../events')
-const { checkFinite } = require('../errors')
+const { checkFinite } = require('../validate')
 const Timers = require('node:timers')
 
 class AudioRenderCapacityEvent extends Event {

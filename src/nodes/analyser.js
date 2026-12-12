@@ -1,9 +1,9 @@
-const { AudioNode } = require('../audio-node')
-const { indexSizeError, checkFinite, toUnsignedLong } = require('../errors')
+const { AudioNode, NodeProcessor } = require('../audio-node')
+const { indexSizeError } = require('../errors')
+const { checkFinite, toUnsignedLong } = require('../validate')
 const { rfft } = require('../dsp/fft')
 const { mixAdd } = require('../mixing')
 const { applyChannelOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 const MIN_FFT = 32
 const MAX_FFT = 32768
@@ -18,8 +18,9 @@ class AnalyserNode extends AudioNode {
 		this._maxDecibels = -30
 		this._smoothingTimeConstant = 0.8
 
-		this._bindShared(new SharedArrayBuffer(MAX_FFT * 4 + 8))
-		this._mono = [ new Float32Array(context._quantum) ]
+		this._shared = new SharedArrayBuffer(MAX_FFT * 4 + 8)
+		this._history = new Float32Array(this._shared, 0, MAX_FFT)
+		this._writtenCell = new Float64Array(this._shared, MAX_FFT * 4, 1)
 		this._re = null
 		this._im = null
 		this._window = null
@@ -28,8 +29,6 @@ class AnalyserNode extends AudioNode {
 		this._samples = null
 		this._spectrumBlock = -1
 
-		context._addSideNode(this)
-
 		applyChannelOptions(this, options)
 		for (const key of [ 'fftSize', 'smoothingTimeConstant' ]) {
 			if (options[key] !== undefined) { this[key] = options[key] }
@@ -37,19 +36,10 @@ class AnalyserNode extends AudioNode {
 		if (options.minDecibels !== undefined) { this._minDecibels = checkFinite(options.minDecibels, 'minDecibels') }
 		if (options.maxDecibels !== undefined) { this._maxDecibels = checkFinite(options.maxDecibels, 'maxDecibels') }
 		if (this._minDecibels >= this._maxDecibels) { throw indexSizeError("minDecibels must be less than maxDecibels") }
-		created(context, this, 'AnalyserNode', [ context, rawOptions ])
+		this._create('AnalyserProcessor', { shared: this._shared })
 	}
-
-	_bindShared (shared) {
-		this._shared = shared
-		this._history = new Float32Array(shared, 0, MAX_FFT)
-		this._writtenCell = new Float64Array(shared, MAX_FFT * 4, 1)
-	}
-
-	_adoptShared (shared) { this._bindShared(shared) }
 
 	get _written () { return this._writtenCell[0] }
-	set _written (value) { this._writtenCell[0] = value }
 
 	get fftSize () { return this._fftSize }
 	set fftSize (rawValue) {
@@ -85,26 +75,6 @@ class AnalyserNode extends AudioNode {
 		const v = checkFinite(value, 'smoothingTimeConstant')
 		if (v < 0 || v > 1) { throw indexSizeError("smoothingTimeConstant must be between 0 and 1") }
 		this._smoothingTimeConstant = v
-	}
-
-	_process (inputs) {
-		const input = inputs[0]
-		const out = this._setOutputChannels(0, input.length)
-		for (let c = 0; c < input.length; c++) { out[c].set(input[c]) }
-
-		const mono = this._mono
-		mono[0].fill(0)
-		mixAdd(mono, input, 'speakers')
-
-		const history = this._history
-		const count = mono[0].length
-		const src = count > MAX_FFT ? mono[0].subarray(count - MAX_FFT) : mono[0]
-		const n = src.length
-		const start = (this._written + count - n) % MAX_FFT
-		const first = Math.min(n, MAX_FFT - start)
-		history.set(src.subarray(0, first), start)
-		if (first < n) { history.set(src.subarray(first), 0) }
-		this._written += count
 	}
 
 	_latest (out) {
@@ -207,4 +177,40 @@ class AnalyserNode extends AudioNode {
 	}
 }
 
-module.exports = { AnalyserNode }
+class AnalyserProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		this._history = new Float32Array(init.shared, 0, MAX_FFT)
+		this._writtenCell = new Float64Array(init.shared, MAX_FFT * 4, 1)
+		this._mono = [ new Float32Array(this._context._quantum) ]
+		this._context._addSideNode(this)
+	}
+
+	get _written () { return this._writtenCell[0] }
+	set _written (value) { this._writtenCell[0] = value }
+
+	_process (inputs) {
+		const input = inputs[0]
+		const out = this._setOutputChannels(0, input.length)
+		for (let c = 0; c < input.length; c++) { out[c].set(input[c]) }
+
+		const mono = this._mono
+		mono[0].fill(0)
+		mixAdd(mono, input, 'speakers')
+
+		const history = this._history
+		const count = mono[0].length
+		const src = count > MAX_FFT ? mono[0].subarray(count - MAX_FFT) : mono[0]
+		const n = src.length
+		const start = (this._written + count - n) % MAX_FFT
+		const first = Math.min(n, MAX_FFT - start)
+		history.set(src.subarray(0, first), start)
+		if (first < n) { history.set(src.subarray(first), 0) }
+		this._written += count
+	}
+}
+
+module.exports = {
+	AnalyserNode,
+	AnalyserProcessor,
+}

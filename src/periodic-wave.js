@@ -1,6 +1,6 @@
 const { irfft } = require('./dsp/fft')
-const { indexSizeError, checkFloat } = require('./errors')
-const { created } = require('./remote/client')
+const { indexSizeError } = require('./errors')
+const { checkFloat } = require('./validate')
 const { sharedFloat32 } = require('./remote/shared')
 
 const TABLE_SIZE = 4096
@@ -87,7 +87,6 @@ class PeriodicWave {
 		this._normalize = !disableNormalization
 		this._tables = tables
 		this._getTables()
-		created(context, this, 'PeriodicWave', [ context, options, this._tables ])
 	}
 
 	static _basic (type) {
@@ -113,10 +112,21 @@ class PeriodicWave {
 		if (this._tables === null) { this._tables = generateTables(this._real, this._imag, this._normalize) }
 		return this._tables
 	}
+
+	_snapshot () {
+		return { cls: 'PeriodicWaveData', init: { tables: this._getTables() } }
+	}
+}
+
+class PeriodicWaveData {
+	constructor ({ tables }) {
+		this._tables = tables
+	}
 }
 
 module.exports = {
 	PeriodicWave,
+	PeriodicWaveData,
 	TABLE_SIZE,
 	NUM_TABLES,
 }

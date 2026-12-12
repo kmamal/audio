@@ -76,4 +76,6 @@ export const tick = () => new Promise((resolve) => { setImmediate(resolve) })
 
 export const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
+export const renderSide = (object) => object._ridOwner._channel.lookup(object._rid)
+
 export { assert }

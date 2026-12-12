@@ -1,7 +1,7 @@
 import T from '@kmamal/testing'
-import { audio, render, assert, near, rms, peak, throwsName, require, RATE } from './helpers.mjs'
+import { audio, render, assert, near, rms, peak, throwsName, require, renderSide, tick, RATE } from './helpers.mjs'
 
-const { setLocalRendering } = require('../src/config.js')
+const { LOCAL } = require('../src/context/base.js')
 
 T.test("audio::nodes::buffer source acquires its buffer", async (t) => {
 	t.timeout(10e3)
@@ -55,9 +55,7 @@ T.test("audio::nodes::buffer source acquires its buffer", async (t) => {
 
 T.test("audio::nodes::cycles without a delay are muted", async (t) => {
 	t.timeout(10e3)
-	setLocalRendering(true)
-	const ctx = new audio.OfflineAudioContext(1, 1280, RATE)
-	setLocalRendering(false)
+	const ctx = new audio.OfflineAudioContext({ numberOfChannels: 1, length: 1280, sampleRate: RATE, [LOCAL]: true })
 	const osc = ctx.createOscillator()
 	const a = ctx.createGain()
 	const b = ctx.createGain()
@@ -69,19 +67,20 @@ T.test("audio::nodes::cycles without a delay are muted", async (t) => {
 	const first = ctx.suspend(640 / RATE)
 	const rendering = ctx.startRendering()
 	await first
-	assert.ok(a._muted && b._muted, 'both nodes of the cycle are muted')
-	assert.ok(!dry._muted && !osc._muted, 'nodes outside the cycle are not')
+	assert.ok(renderSide(a)._muted && renderSide(b)._muted, 'both nodes of the cycle are muted')
+	assert.ok(!renderSide(dry)._muted && !renderSide(osc)._muted, 'nodes outside the cycle are not')
 	b.disconnect(a)
 	await ctx.resume()
 	const data = (await rendering).getChannelData(0)
 	near(peak(data, 0, 640), 1, 1e-3, 'only the dry path is heard while the cycle exists')
-	assert.ok(!a._muted && !b._muted, 'breaking the cycle unmutes the nodes')
+	assert.ok(!renderSide(a)._muted && !renderSide(b)._muted, 'breaking the cycle unmutes the nodes')
 	assert.ok(peak(data, 640, 1280) > 1.5, 'the former cycle passes signal again')
 	const loopback = ctx.createGain()
 	loopback.connect(loopback)
 	loopback.connect(ctx.destination)
-	ctx._updateGraph()
-	assert.ok(loopback._muted, 'a node connected to itself is muted')
+	await tick()
+	renderSide(ctx)._updateGraph()
+	assert.ok(renderSide(loopback)._muted, 'a node connected to itself is muted')
 })
 
 T.test("audio::nodes::dynamics compressor", async (t) => {

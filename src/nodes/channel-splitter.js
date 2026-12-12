@@ -1,8 +1,8 @@
 const { MAX_CHANNELS } = require('../constants')
-const { AudioNode } = require('../audio-node')
-const { toUnsignedLong, indexSizeError, invalidStateError } = require('../errors')
+const { AudioNode, NodeProcessor } = require('../audio-node')
+const { indexSizeError, invalidStateError } = require('../errors')
+const { toUnsignedLong } = require('../validate')
 const { applyChannelOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 class ChannelSplitterNode extends AudioNode {
 	constructor (context, rawOptions) {
@@ -19,7 +19,7 @@ class ChannelSplitterNode extends AudioNode {
 			channelInterpretation: 'discrete',
 		})
 		applyChannelOptions(this, options)
-		created(context, this, 'ChannelSplitterNode', [ context, rawOptions ])
+		this._create('ChannelSplitterProcessor')
 	}
 
 	_setChannelCount (count) {
@@ -33,7 +33,9 @@ class ChannelSplitterNode extends AudioNode {
 	_setChannelInterpretation (interpretation) {
 		if (interpretation !== 'discrete') { throw invalidStateError("ChannelSplitterNode channelInterpretation can not be changed") }
 	}
+}
 
+class ChannelSplitterProcessor extends NodeProcessor {
 	_process (inputs) {
 		const input = inputs[0]
 		for (let o = 0; o < this._numberOfOutputs; o++) {
@@ -44,4 +46,7 @@ class ChannelSplitterNode extends AudioNode {
 	}
 }
 
-module.exports = { ChannelSplitterNode }
+module.exports = {
+	ChannelSplitterNode,
+	ChannelSplitterProcessor,
+}

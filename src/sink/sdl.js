@@ -1,9 +1,11 @@
+const { Sink } = require('./base')
 const { loadSDL, findDevice: findAnyDevice } = require('../sdl')
 
 const findDevice = (sinkId) => findAnyDevice('playback', sinkId)
 
-class SDLSink {
+class SDLSink extends Sink {
 	constructor ({ sampleRate, channels, buffered, sinkId = '', device, onClose = null, onDrain = null }) {
+		super()
 		const sdl = loadSDL()
 		if (device === undefined) { throw new Error(`no playback device matches ${sinkId}`) }
 
@@ -21,6 +23,7 @@ class SDLSink {
 		this._closed = false
 		this._onClose = onClose
 		this._underruns = 0
+		this._interleaved = null
 
 		this._stream.on('drain', (event) => {
 			this._underruns = (this._underruns + event.underruns) >>> 0
@@ -29,6 +32,7 @@ class SDLSink {
 		this._stream.on('close', () => { this._lost() })
 	}
 
+	get kind () { return 'sdl' }
 	get drivesPump () { return true }
 
 	_lost () {
@@ -57,10 +61,27 @@ class SDLSink {
 		return this._underruns
 	}
 
-	get closed () { return this._closed }
+	_interleave (block, frames) {
+		const count = this.channels
+		if (this._interleaved === null || this._interleaved.length !== frames * count) { this._interleaved = new Float32Array(frames * count) }
+		const out = this._interleaved
+		for (let c = 0; c < count; c++) {
+			const src = block[c] ?? null
+			if (src === null) {
+				for (let i = 0; i < frames; i++) { out[i * count + c] = 0 }
+				continue
+			}
+			for (let i = 0; i < frames; i++) {
+				const v = src[i]
+				out[i * count + c] = v < -1 ? -1 : v > 1 ? 1 : v
+			}
+		}
+		return out
+	}
 
-	write (interleaved) {
+	writeBlock (block, frames) {
 		if (this._closed) { return }
+		const interleaved = this._interleave(block, frames)
 		try { this._stream.putData(Buffer.from(interleaved.buffer, interleaved.byteOffset, interleaved.byteLength)) }
 		catch { this._lost() }
 	}

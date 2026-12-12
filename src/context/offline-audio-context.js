@@ -1,11 +1,10 @@
 const { MAX_CHANNELS } = require('../constants')
-const { BaseAudioContext } = require('./base')
+const { BaseAudioContext, ContextRenderer, LOCAL } = require('./base')
 const { AudioBuffer } = require('../audio-buffer')
-const { invalidStateError, notSupportedError, abortError, checkFinite, toUnsignedLong } = require('../errors')
+const { invalidStateError, notSupportedError, abortError } = require('../errors')
+const { checkFinite, toUnsignedLong } = require('../validate')
 const { defineEventHandlers } = require('../events')
-const { getClient, created } = require('../remote/client')
-const { notify, forwarding } = require('../remote/notify')
-const { getRemoteProcessors } = require('../worklet')
+const { Transfer } = require('../render/processor')
 
 const BLOCKS_PER_YIELD = 256
 
@@ -23,18 +22,20 @@ const parseOfflineArgs = (args) => {
 	let renderSizeHint
 	let fetch
 	let resolve
+	let local
 	if (args.length === 0) { throw new TypeError("OfflineAudioContext needs options or numberOfChannels, length and sampleRate") }
 	if (args.length === 1) {
 		const options = args[0]
 		if (typeof options !== 'object' || options === null) { throw new TypeError("OfflineAudioContext options must be an object") }
 		if (options.sampleRate === undefined) { throw new TypeError("OfflineAudioContext options need a sampleRate") }
-		({ numberOfChannels = 1, length = null, sampleRate, renderSizeHint, fetch, resolve } = options)
+		({ numberOfChannels = 1, length = null, sampleRate, renderSizeHint, fetch, resolve, [LOCAL]: local } = options)
 	}
 	else if (args.length < 3) {
 		throw new TypeError("OfflineAudioContext needs numberOfChannels, length and sampleRate")
 	}
 	else {
 		[ numberOfChannels, length, sampleRate ] = args
+		length = toUnsignedLong(length)
 	}
 	numberOfChannels = toUnsignedLong(numberOfChannels)
 	if (length !== null) { length = toUnsignedLong(length) }
@@ -43,75 +44,55 @@ const parseOfflineArgs = (args) => {
 		throw notSupportedError(`numberOfChannels must be between 1 and ${MAX_CHANNELS}`)
 	}
 	if (length !== null && (!Number.isInteger(length) || length < 1)) { throw notSupportedError("length must be a positive integer") }
-	return { numberOfChannels, length, sampleRate, renderSizeHint, fetch, resolve }
+	return { numberOfChannels, length, sampleRate, renderSizeHint, fetch, resolve, local }
 }
 
 const offlineChunkFrames = (chunkSize, length, committed, quantum) => {
-	if (chunkSize === undefined) { return length === null ? quantum : length - committed }
-	const frames = Math.max(Math.ceil(toUnsignedLong(chunkSize) / quantum), 1) * quantum
+	if (chunkSize === undefined || chunkSize === null) { return length === null ? quantum : length - committed }
+	const frames = Math.ceil(toUnsignedLong(chunkSize) / quantum) * quantum
+	if (frames === 0) { throw notSupportedError("chunkSize must be positive") }
 	return length === null ? frames : Math.min(frames, length - committed)
 }
 
 class OfflineAudioContext extends BaseAudioContext {
 	constructor (...args) {
-		const { numberOfChannels, length, sampleRate, renderSizeHint, fetch, resolve } = parseOfflineArgs(args)
-		super({ sampleRate, destination: { channelCount: numberOfChannels, maxChannelCount: numberOfChannels, fixed: true }, renderSizeHint, fetch, resolve })
+		const { numberOfChannels, length, sampleRate, renderSizeHint, fetch, resolve, local } = parseOfflineArgs(args)
+		super({ sampleRate, destination: { channelCount: numberOfChannels, maxChannelCount: numberOfChannels, fixed: true }, renderSizeHint, fetch, resolve, local })
 
 		this._length = length
 		this._committed = 0
 		this._started = false
-		this._rendering = false
 		this._closing = null
-		this._jobs = []
-		this._suspensions = new Map()
-		this._resume = null
-		this._holds = 0
-		this._unhold = null
+		this._suspensions = new Set()
 		this._renders = 0
 		this._held = false
+		this._remoteClosed = false
 
-		const client = getClient()
-		if (client !== null) {
-			this._remote = client
-			const twinOptions = { numberOfChannels, length, sampleRate: this._sampleRate, renderSizeHint }
-			created(this, this, 'OfflineAudioContext', [ twinOptions ], null, { copyShared: false })
-		}
+		this._createRenderer('OfflineRenderer', { length })
 	}
 
 	get length () { return this._length }
 
-	_applyState (state) {
-		const changed = super._applyState(state)
-		if (changed && forwarding(this)) { notify(this, 'state', state) }
-		return changed
-	}
-
-	_onRemote (type, data) {
-		if (type === 'processorRegistered') {
-			getRemoteProcessors(this).set(data.name, { descriptors: data.descriptors })
+	_onEvent (type, data) {
+		if (type !== 'state') {
+			super._onEvent(type, data)
 			return
 		}
-		if (type !== 'state') { return }
 		if (data === 'suspended') { this._held = true }
+		if (data === 'closed' && this._renders > 0) {
+			this._remoteClosed = true
+			return
+		}
 		this._setState(data)
 		this._updateAlive()
 	}
 
 	_updateAlive () {
-		const alive = this._renders > 0 && !this._held && this._state !== 'closed'
+		const alive = this._renders > 0 && !this._held
 		this._remote.setAlive(this, alive)
 	}
 
 	_remoteFailed () { this._setState('closed') }
-
-	_holdRender () { this._holds++ }
-
-	_releaseRender () {
-		if (--this._holds > 0 || this._unhold === null) { return }
-		const unhold = this._unhold
-		this._unhold = null
-		unhold()
-	}
 
 	startRendering (chunkSize) {
 		if (this._state === 'closed' || this._closing !== null) { return Promise.reject(invalidStateError("the OfflineAudioContext is closed")) }
@@ -122,28 +103,24 @@ class OfflineAudioContext extends BaseAudioContext {
 		try { frames = offlineChunkFrames(chunkSize, length, this._committed, this._quantum) }
 		catch (error) { return Promise.reject(error) }
 		this._committed += frames
+		const complete = length !== null && this._committed >= length
 
 		if (!this._started) {
 			this._started = true
 			this._setState('running')
 		}
 
-		if (this._remote !== null) { return this._renderRemote(chunkSize, chunkSize === undefined && length !== null) }
-
-		return new Promise((resolve, reject) => {
-			this._jobs.push({ frames, resolve, reject, complete: chunkSize === undefined && length !== null })
-			this._drain()
-		})
-	}
-
-	_renderRemote (chunkSize, complete) {
 		this._renders++
 		this._updateAlive()
 		const done = () => {
 			this._renders--
+			if (this._remoteClosed) {
+				this._remoteClosed = false
+				this._setState('closed')
+			}
 			this._updateAlive()
 		}
-		return this._remote.request('render', { context: this, chunkSize }, [], { ref: false }).then(
+		return this._invoke('render', [ frames ], { ref: false }).then(
 			({ channels }) => {
 				done()
 				const buffer = AudioBuffer._fromChannels(channels, this._sampleRate)
@@ -159,20 +136,99 @@ class OfflineAudioContext extends BaseAudioContext {
 		)
 	}
 
+	suspend (suspendTime) {
+		let time
+		try { time = checkFinite(suspendTime, 'suspendTime') }
+		catch (error) { return Promise.reject(error) }
+		if (time < 0) { return Promise.reject(invalidStateError("suspendTime must be non-negative")) }
+		const frame = Math.ceil(time * this._sampleRate / this._quantum) * this._quantum
+		if (frame < this._frame) { return Promise.reject(invalidStateError("suspendTime is in the past")) }
+		if (this._length !== null && frame >= this._length) { return Promise.reject(invalidStateError("suspendTime is beyond the rendering length")) }
+		if (this._suspensions.has(frame)) { return Promise.reject(invalidStateError("a suspension is already scheduled at that time")) }
+		if (this._state === 'closed' || this._closing !== null) { return Promise.reject(invalidStateError("the OfflineAudioContext is closed")) }
+
+		this._suspensions.add(frame)
+		const settled = () => { this._suspensions.delete(frame) }
+		const promise = this._invoke('suspend', [ frame ], { ref: false })
+		promise.then(settled, settled)
+		return promise
+	}
+
+	resume () {
+		if (this._state === 'closed') { return Promise.reject(invalidStateError("the OfflineAudioContext is closed")) }
+		if (!this._started) { return Promise.reject(invalidStateError("rendering has not started")) }
+		this._held = false
+		this._updateAlive()
+		this._send('resume')
+		return Promise.resolve()
+	}
+
+	close () {
+		if (this._state === 'closed' || this._closing !== null) { return Promise.reject(invalidStateError("the OfflineAudioContext is already closed")) }
+		this._closing = true
+		const apply = () => {
+			this._setState('closed')
+			this._updateAlive()
+		}
+		return this._invoke('close').then(apply, apply)
+	}
+}
+
+defineEventHandlers(OfflineAudioContext.prototype, [ 'complete' ])
+
+class OfflineRenderer extends ContextRenderer {
+	constructor (init) {
+		super(init)
+		this._length = init.length
+		this._state = 'suspended'
+		this._started = false
+		this._rendering = false
+		this._closing = null
+		this._jobs = []
+		this._suspensions = new Map()
+		this._resume = null
+		this._holds = 0
+		this._unhold = null
+	}
+
+	_setState (state) {
+		if (this._state === state || this._state === 'closed') { return }
+		this._state = state
+		if (state === 'closed') { this._markClosed() }
+		this._emit('state', state)
+	}
+
+	_holdRender () { this._holds++ }
+
+	_releaseRender () {
+		if (--this._holds > 0 || this._unhold === null) { return }
+		const unhold = this._unhold
+		this._unhold = null
+		unhold()
+	}
+
+	render (frames) {
+		if (!this._started) {
+			this._started = true
+			this._setState('running')
+		}
+		return new Promise((resolve, reject) => {
+			this._jobs.push({ frames, resolve, reject })
+			this._drain()
+		}).then((channels) => new Transfer({ channels }, channels.map((channel) => channel.buffer)))
+	}
+
 	_drain () {
 		if (this._rendering || this._jobs.length === 0) { return }
 		this._rendering = true
 		const job = this._jobs[0]
 		this._renderJob(job).then(
-			(buffer) => {
+			(channels) => {
 				this._jobs.shift()
 				this._rendering = false
-				job.resolve(buffer)
+				job.resolve(channels)
 				if (job.finish !== undefined) { job.finish() }
-				if (this._closing === null && this._length !== null && this._frame >= this._length) {
-					this._setState('closed')
-					if (job.complete) { this.dispatchEvent(new OfflineAudioCompletionEvent('complete', { renderedBuffer: buffer })) }
-				}
+				if (this._closing === null && this._length !== null && this._frame >= this._length) { this._setState('closed') }
 				this._drain()
 			},
 			(error) => {
@@ -186,7 +242,7 @@ class OfflineAudioContext extends BaseAudioContext {
 	}
 
 	async _renderJob (job) {
-		const channels = this._destination.channelCount
+		const channels = this._destination._channelCount
 		const quantum = this._quantum
 		const start = this._frame
 		const end = start + job.frames
@@ -224,57 +280,20 @@ class OfflineAudioContext extends BaseAudioContext {
 			}
 		}
 
-		return AudioBuffer._fromChannels(output, this._sampleRate)
+		return output
 	}
 
-	suspend (suspendTime) {
-		let time
-		try { time = checkFinite(suspendTime, 'suspendTime') }
-		catch (error) { return Promise.reject(error) }
-		if (time < 0) { return Promise.reject(invalidStateError("suspendTime must be non-negative")) }
-		const frame = Math.ceil(time * this._sampleRate / this._quantum) * this._quantum
-		if (frame < this._frame) { return Promise.reject(invalidStateError("suspendTime is in the past")) }
-		if (this._length !== null && frame >= this._length) { return Promise.reject(invalidStateError("suspendTime is beyond the rendering length")) }
-		if (this._suspensions.has(frame)) { return Promise.reject(invalidStateError("a suspension is already scheduled at that time")) }
-		if (this._state === 'closed' || this._closing !== null) { return Promise.reject(invalidStateError("the OfflineAudioContext is closed")) }
-
-		if (this._remote !== null) {
-			this._suspensions.set(frame, null)
-			const settled = () => { this._suspensions.delete(frame) }
-			const promise = this._remote.request('invoke', { target: this, method: 'suspend', args: [ time ] }, [], { ref: false })
-			promise.then(settled, settled)
-			return promise
-		}
-
+	suspend (frame) {
 		return new Promise((resolve, reject) => { this._suspensions.set(frame, { resolve, reject }) })
 	}
 
 	resume () {
-		if (this._state === 'closed') { return Promise.reject(invalidStateError("the OfflineAudioContext is closed")) }
-		if (!this._started) { return Promise.reject(invalidStateError("rendering has not started")) }
-		if (this._remote !== null) {
-			this._held = false
-			this._updateAlive()
-			this._remote.send(this, 'resume')
-			return Promise.resolve()
-		}
-		if (this._state !== 'suspended') { return Promise.resolve() }
+		if (this._state !== 'suspended') { return }
 		if (this._resume !== null) { this._resume() }
-		return Promise.resolve()
 	}
 
 	close () {
-		if (this._state === 'closed' || this._closing !== null) { return Promise.reject(invalidStateError("the OfflineAudioContext is already closed")) }
-
-		if (this._remote !== null) {
-			this._closing = () => {}
-			const apply = () => {
-				this._setState('closed')
-				this._updateAlive()
-			}
-			return this._remote.request('invoke', { target: this, method: 'close' }).then(apply, apply)
-		}
-
+		if (this._state === 'closed' || this._closing !== null) { return Promise.resolve() }
 		const closed = new Promise((resolve) => { this._closing = resolve })
 
 		const queued = this._jobs.splice(this._rendering ? 1 : 0)
@@ -298,12 +317,13 @@ class OfflineAudioContext extends BaseAudioContext {
 
 		return closed
 	}
-}
 
-defineEventHandlers(OfflineAudioContext.prototype, [ 'complete' ])
+	_dispose () { this.close() }
+}
 
 module.exports = {
 	OfflineAudioContext,
+	OfflineRenderer,
 	OfflineAudioCompletionEvent,
 	parseOfflineArgs,
 	offlineChunkFrames,

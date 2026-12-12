@@ -3,7 +3,8 @@ const { OfflineAudioCompletionEvent, parseOfflineArgs, offlineChunkFrames } = re
 const { AudioBuffer } = require('../src/audio-buffer')
 const { sharedFloat32 } = require('../src/remote/shared')
 const { defineEventHandlers } = require('../src/events')
-const { invalidStateError, abortError, checkFinite } = require('../src/errors')
+const { invalidStateError, abortError } = require('../src/errors')
+const { checkFinite } = require('../src/validate')
 
 class RealtimeOfflineAudioContext extends AudioContext {
 	constructor (...args) {
@@ -25,11 +26,6 @@ class RealtimeOfflineAudioContext extends AudioContext {
 	}
 
 	get length () { return this._shimLength }
-
-	_call (method, ...args) {
-		if (this._remote !== null) { this._remote.send(this, method, args) }
-		else { this[method](...args) }
-	}
 
 	_filled (id) {
 		const job = this._jobs[0]
@@ -76,7 +72,7 @@ class RealtimeOfflineAudioContext extends AudioContext {
 		const channels = Array.from({ length: this._shimChannels }, () => sharedFloat32(frames))
 		return new Promise((resolve, reject) => {
 			this._jobs.push({ id, channels, resolve, reject, complete: chunkSize === undefined && length !== null })
-			this._call('_captureSegment', { id, channels, length: frames })
+			this._send('_captureSegment', [ { id, channels, length: frames } ])
 		})
 	}
 
@@ -92,7 +88,7 @@ class RealtimeOfflineAudioContext extends AudioContext {
 		if (this._target === 'closed') { return Promise.reject(invalidStateError("the OfflineAudioContext is closed")) }
 		return new Promise((resolve, reject) => {
 			this._suspensions.set(frame, { resolve, reject })
-			this._call('_captureSuspend', frame)
+			this._send('_captureSuspend', [ frame ])
 		})
 	}
 
@@ -103,7 +99,7 @@ class RealtimeOfflineAudioContext extends AudioContext {
 		const frame = this._heldFrame
 		this._heldFrame = null
 		this._setState('running')
-		this._call('_captureResume', frame)
+		this._send('_captureResume', [ frame ])
 		return Promise.resolve()
 	}
 

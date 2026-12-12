@@ -1,4 +1,4 @@
-const { MediaStream, MediaStreamTrack } = require('@kmamal/media-elements')
+const { MediaStream, MediaStreamTrack, endMediaStreamTrack } = require('@kmamal/media-elements')
 const { notFoundError, notSupportedError, abortError } = require('../errors')
 const { defineEventHandlers, queueTask } = require('../events')
 const Decoders = require('@kmamal/media-decoders')
@@ -73,10 +73,12 @@ class RecordingSource {
 
 	_lost () {
 		this._close()
-		for (const track of this._tracks) { track._end() }
+		for (const track of this._tracks) { endMediaStreamTrack(track) }
 	}
 
-	_stopTrack (track) {
+	onTrackAdded (track) { this._tracks.add(track) }
+
+	onTrackStopped (track) {
 		this._tracks.delete(track)
 		if (this._tracks.size === 0) { this._close() }
 	}

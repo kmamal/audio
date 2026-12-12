@@ -1,16 +1,18 @@
-const { AudioNode } = require('../audio-node')
+const { AudioNode, NodeProcessor } = require('../audio-node')
 const { AudioParam, defineParamAccessors } = require('../audio-param')
-const { notSupportedError, invalidStateError, checkEnum, isEnum, checkFinite, checkFloat } = require('../errors')
+const { notSupportedError, invalidStateError } = require('../errors')
+const { checkEnum, isEnum, checkFinite, checkFloat } = require('../validate')
 const { HRTFDatabase } = require('../dsp/hrtf')
 const { planStages, Kernel, Input, Convolution } = require('../dsp/convolution')
 const { BlockAdapter, BLOCK } = require('../dsp/blocks')
 const { applyChannelOptions, applyParamOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 const PANNING_MODELS = [ 'equalpower', 'HRTF' ]
 const DISTANCE_MODELS = [ 'linear', 'inverse', 'exponential' ]
 const HALF_PI = Math.PI / 2
 const RAD_TO_DEG = 180 / Math.PI
+
+const OPTIONS = [ 'panningModel', 'distanceModel', 'refDistance', 'maxDistance', 'rolloffFactor', 'coneInnerAngle', 'coneOuterAngle', 'coneOuterGain' ]
 
 const clampUnit = (x) => Math.min(Math.max(x, -1), 1)
 
@@ -57,17 +59,6 @@ class PannerNode extends AudioNode {
 		this._coneOuterAngle = 360
 		this._coneOuterGain = 0
 
-		this._ownBlocks = new Array(6)
-		this._hrtfArgs = { azimuth: 0, elevation: 0, gain: 0 }
-		this._hrtfBlock = (blockInputs, blockOutputs) => {
-			const args = this._hrtfArgs
-			this._processHRTF(blockInputs, blockOutputs, args.azimuth, args.elevation, args.gain)
-		}
-		this._gains = { gl: 0, gr: 0, gain: 0, mode: 0 }
-		this._geo = { azimuth: 0, elevation: 0, gain: 0 }
-		this._hrtf = null
-		this._adapter = new BlockAdapter(context._quantum)
-
 		applyChannelOptions(this, options)
 		applyParamOptions(this, options, [ 'positionX', 'positionY', 'positionZ', 'orientationX', 'orientationY', 'orientationZ' ])
 		if (options.panningModel !== undefined) { this.panningModel = checkEnum(options.panningModel, PANNING_MODELS, 'panningModel') }
@@ -75,15 +66,20 @@ class PannerNode extends AudioNode {
 		for (const key of [ 'refDistance', 'maxDistance', 'rolloffFactor', 'coneInnerAngle', 'coneOuterAngle', 'coneOuterGain' ]) {
 			if (options[key] !== undefined) { this[key] = options[key] }
 		}
-		created(context, this, 'PannerNode', [ context, rawOptions ])
+		const extra = {}
+		for (const key of OPTIONS) { extra[key] = this[`_${key}`] }
+		this._create('PannerProcessor', extra)
+	}
+
+	_setOption (key, value) {
+		this[`_${key}`] = value
+		this._send('_setOption', [ key, value ])
 	}
 
 	_setChannelCount (count) {
 		if (count > 2) { throw notSupportedError("PannerNode channelCount must be 1 or 2") }
 		this._channelCount = count
 	}
-
-	_tailFrames () { return this._hrtf === null ? 0 : this._hrtf.length + BLOCK }
 
 	_setChannelCountMode (mode) {
 		if (mode === 'max') { throw notSupportedError("PannerNode does not support channelCountMode 'max'") }
@@ -93,48 +89,48 @@ class PannerNode extends AudioNode {
 	get panningModel () { return this._panningModel }
 	set panningModel (value) {
 		if (!isEnum(value, PANNING_MODELS)) { return }
-		this._panningModel = value
 		if (value === 'HRTF') { this._context._prepareHRTF() }
+		this._setOption('panningModel', value)
 	}
 
 	get distanceModel () { return this._distanceModel }
 	set distanceModel (value) {
 		if (!isEnum(value, DISTANCE_MODELS)) { return }
-		this._distanceModel = value
+		this._setOption('distanceModel', value)
 	}
 
 	get refDistance () { return this._refDistance }
 	set refDistance (value) {
 		const v = checkFinite(value, 'refDistance')
 		if (v < 0) { throw new RangeError("refDistance must be non-negative") }
-		this._refDistance = v
+		this._setOption('refDistance', v)
 	}
 
 	get maxDistance () { return this._maxDistance }
 	set maxDistance (value) {
 		const v = checkFinite(value, 'maxDistance')
 		if (v <= 0) { throw new RangeError("maxDistance must be positive") }
-		this._maxDistance = v
+		this._setOption('maxDistance', v)
 	}
 
 	get rolloffFactor () { return this._rolloffFactor }
 	set rolloffFactor (value) {
 		const v = checkFinite(value, 'rolloffFactor')
 		if (v < 0) { throw new RangeError("rolloffFactor must be non-negative") }
-		this._rolloffFactor = v
+		this._setOption('rolloffFactor', v)
 	}
 
 	get coneInnerAngle () { return this._coneInnerAngle }
-	set coneInnerAngle (value) { this._coneInnerAngle = checkFinite(value, 'coneInnerAngle') }
+	set coneInnerAngle (value) { this._setOption('coneInnerAngle', checkFinite(value, 'coneInnerAngle')) }
 
 	get coneOuterAngle () { return this._coneOuterAngle }
-	set coneOuterAngle (value) { this._coneOuterAngle = checkFinite(value, 'coneOuterAngle') }
+	set coneOuterAngle (value) { this._setOption('coneOuterAngle', checkFinite(value, 'coneOuterAngle')) }
 
 	get coneOuterGain () { return this._coneOuterGain }
 	set coneOuterGain (value) {
 		const v = checkFinite(value, 'coneOuterGain')
 		if (v < 0 || v > 1) { throw invalidStateError("coneOuterGain must be between 0 and 1") }
-		this._coneOuterGain = v
+		this._setOption('coneOuterGain', v)
 	}
 
 	setPosition (x, y, z) {
@@ -149,6 +145,37 @@ class PannerNode extends AudioNode {
 		this.orientationX.value = values[0]
 		this.orientationY.value = values[1]
 		this.orientationZ.value = values[2]
+	}
+}
+
+defineParamAccessors(PannerNode, [ 'positionX', 'positionY', 'positionZ', 'orientationX', 'orientationY', 'orientationZ' ])
+
+class PannerProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		for (const key of OPTIONS) { this[`_${key}`] = init[key] }
+		this._ownBlocks = new Array(6)
+		this._hrtfArgs = { azimuth: 0, elevation: 0, gain: 0 }
+		this._hrtfBlock = (blockInputs, blockOutputs) => {
+			const args = this._hrtfArgs
+			this._processHRTF(blockInputs, blockOutputs, args.azimuth, args.elevation, args.gain)
+		}
+		this._gains = { gl: 0, gr: 0, gain: 0, mode: 0 }
+		this._geo = { azimuth: 0, elevation: 0, gain: 0 }
+		this._hrtf = null
+		this._adapter = new BlockAdapter(this._context._quantum)
+	}
+
+	_setOption (key, value) { this[`_${key}`] = value }
+
+	_tailFrames () { return this._hrtf === null ? 0 : this._hrtf.length + BLOCK }
+
+	_predecessors () {
+		const nodes = super._predecessors()
+		for (const param of this._context.listener._params()) {
+			for (const { node } of param._inputs) { nodes.push(node) }
+		}
+		return nodes
 	}
 
 	_distanceGain (distance) {
@@ -325,7 +352,7 @@ class PannerNode extends AudioNode {
 		const input = inputs[0]
 		const out = this._setOutputChannels(0, 2)
 		const listener = this._context.listener._block()
-		const params = this._paramList ??= [ this._positionX, this._positionY, this._positionZ, this._orientationX, this._orientationY, this._orientationZ ]
+		const params = this._ownParams ??= [ this._positionX, this._positionY, this._positionZ, this._orientationX, this._orientationY, this._orientationZ ]
 		const own = this._ownBlocks
 		let constant = listener.constant
 		for (let k = 0; k < 6; k++) {
@@ -460,6 +487,7 @@ class PannerNode extends AudioNode {
 	}
 }
 
-defineParamAccessors(PannerNode, [ 'positionX', 'positionY', 'positionZ', 'orientationX', 'orientationY', 'orientationZ' ])
-
-module.exports = { PannerNode }
+module.exports = {
+	PannerNode,
+	PannerProcessor,
+}

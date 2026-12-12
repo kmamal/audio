@@ -1,8 +1,8 @@
 const { MAX_CHANNELS } = require('../constants')
-const { AudioNode } = require('../audio-node')
-const { toUnsignedLong, indexSizeError, invalidStateError } = require('../errors')
+const { AudioNode, NodeProcessor } = require('../audio-node')
+const { indexSizeError, invalidStateError } = require('../errors')
+const { toUnsignedLong } = require('../validate')
 const { applyChannelOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 class ChannelMergerNode extends AudioNode {
 	constructor (context, rawOptions) {
@@ -19,7 +19,7 @@ class ChannelMergerNode extends AudioNode {
 			channelInterpretation: 'speakers',
 		})
 		applyChannelOptions(this, options)
-		created(context, this, 'ChannelMergerNode', [ context, rawOptions ])
+		this._create('ChannelMergerProcessor')
 	}
 
 	_setChannelCount (count) {
@@ -29,11 +29,16 @@ class ChannelMergerNode extends AudioNode {
 	_setChannelCountMode (mode) {
 		if (mode !== 'explicit') { throw invalidStateError("ChannelMergerNode channelCountMode can not be changed") }
 	}
+}
 
+class ChannelMergerProcessor extends NodeProcessor {
 	_process (inputs) {
 		const out = this._setOutputChannels(0, this._numberOfInputs)
 		for (let i = 0; i < this._numberOfInputs; i++) { out[i].set(inputs[i][0]) }
 	}
 }
 
-module.exports = { ChannelMergerNode }
+module.exports = {
+	ChannelMergerNode,
+	ChannelMergerProcessor,
+}

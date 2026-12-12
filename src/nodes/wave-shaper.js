@@ -1,7 +1,7 @@
-const { AudioNode } = require('../audio-node')
-const { invalidStateError, checkEnum, isEnum } = require('../errors')
+const { AudioNode, NodeProcessor } = require('../audio-node')
+const { invalidStateError } = require('../errors')
+const { checkEnum, isEnum } = require('../validate')
 const { applyChannelOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 const OVERSAMPLE = [ 'none', '2x', '4x' ]
 
@@ -12,30 +12,45 @@ class WaveShaperNode extends AudioNode {
 
 		this._curve = null
 		this._oversample = 'none'
-		this._lasts = []
 
 		applyChannelOptions(this, options)
 		if (options.curve !== undefined) { this.curve = options.curve }
 		if (options.oversample !== undefined) { this.oversample = checkEnum(options.oversample, OVERSAMPLE, 'oversample') }
-		created(context, this, 'WaveShaperNode', [ context, rawOptions ])
+		this._create('WaveShaperProcessor', { curve: this._curve, oversample: this._oversample })
 	}
 
 	get curve () { return this._curve }
 	set curve (curve) {
 		if (curve === null) {
 			this._curve = null
+			this._send('_setCurve', [ null ])
 			return
 		}
 		if (typeof curve.length !== 'number') { throw new TypeError("curve must be a Float32Array or null") }
 		if (curve.length < 2) { throw invalidStateError("curve must have at least two elements") }
 		this._curve = Float32Array.from(curve)
+		this._send('_setCurve', [ this._curve ])
 	}
 
 	get oversample () { return this._oversample }
 	set oversample (value) {
 		if (!isEnum(value, OVERSAMPLE)) { return }
 		this._oversample = value
+		this._send('_setOversample', [ value ])
 	}
+}
+
+class WaveShaperProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		this._curve = init.curve
+		this._oversample = init.oversample
+		this._lasts = []
+	}
+
+	_setCurve (curve) { this._curve = curve }
+
+	_setOversample (value) { this._oversample = value }
 
 	_shape (x) {
 		const curve = this._curve
@@ -88,4 +103,7 @@ class WaveShaperNode extends AudioNode {
 	}
 }
 
-module.exports = { WaveShaperNode }
+module.exports = {
+	WaveShaperNode,
+	WaveShaperProcessor,
+}

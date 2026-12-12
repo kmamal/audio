@@ -1,4 +1,4 @@
-const { AudioNode } = require('../audio-node')
+const { AudioNode, NodeProcessor } = require('../audio-node')
 const { indexSizeError, invalidStateError, notSupportedError } = require('../errors')
 const { MAX_CHANNELS } = require('../constants')
 
@@ -13,7 +13,7 @@ class AudioDestinationNode extends AudioNode {
 		})
 		this._maxChannelCount = maxChannelCount
 		this._fixed = fixed
-		this._rendered = this._inputMixes[0]
+		this._create('DestinationProcessor')
 	}
 
 	get maxChannelCount () { return this._maxChannelCount }
@@ -24,9 +24,7 @@ class AudioDestinationNode extends AudioNode {
 			return
 		}
 		if (count > this._maxChannelCount) { throw indexSizeError(`channelCount must be at most ${this._maxChannelCount}`) }
-		const previous = this._channelCount
 		this._channelCount = count
-		if (previous !== count) { this._context._onDestinationChannelsChanged?.(count) }
 	}
 
 	_setChannelCountMode (mode) {
@@ -34,28 +32,27 @@ class AudioDestinationNode extends AudioNode {
 		if (mode === 'max') { throw notSupportedError("AudioDestinationNode does not support channelCountMode 'max'") }
 		this._channelCountMode = mode
 	}
+}
+
+class DestinationProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		this._rendered = this._inputMixes[0]
+		this._context._destination = this
+	}
+
+	_setChannelCount (count) {
+		const previous = this._channelCount
+		this._channelCount = count
+		if (previous !== count) { this._context._onDestinationChannelsChanged?.(count) }
+	}
 
 	_process (inputs) {
 		this._rendered = inputs[0]
 	}
-
-	_pull () {
-		const context = this._context
-		if (this._blockId === context._blockId) { return this._rendered }
-		this._busy = true
-		try {
-			this._render()
-		}
-		finally {
-			this._busy = false
-		}
-		this._blockId = context._blockId
-		return this._rendered
-	}
-
-	_cycleOutput () {
-		return this._rendered
-	}
 }
 
-module.exports = { AudioDestinationNode }
+module.exports = {
+	AudioDestinationNode,
+	DestinationProcessor,
+}

@@ -66,7 +66,7 @@ T.test("audio::media::audio element", async (t) => {
 	await element.play()
 	near(element.duration, 1, 1e-3, 'duration')
 	assert.equal(element.paused, false)
-	assert.equal(context._players.size, 1, 'plays through the default context when not captured')
+	assert.equal(context._feedIds.size, 1, 'plays through the default context when not captured')
 
 	await sleep(300)
 	assert.ok(element.currentTime > 0.1, `currentTime advanced to ${element.currentTime}`)
@@ -86,7 +86,7 @@ T.test("audio::media::audio element", async (t) => {
 	await ended
 	assert.equal(element.ended, true)
 	assert.equal(element.currentTime, 1)
-	assert.equal(context._players.size, 1, 'the default output outlives the playback')
+	assert.equal(context._feedIds.size, 1, 'the default output outlives the playback')
 	assert.equal(element.paused, true)
 	assert.ok(events.includes('ended') && events.includes('loadstart') && events.includes('canplaythrough'))
 	assert.equal(element.played.length, 2)
@@ -103,8 +103,8 @@ T.test("audio::media::audio element", async (t) => {
 
 	const missing = new audio.Audio(Path.join(assets, 'missing.wav'))
 	await missing.setSinkId({ type: 'none' })
-	await rejectsName(missing.play(), 'AbortError')
-	assert.equal(missing.error.code, audio.MediaError.MEDIA_ERR_NETWORK)
+	await rejectsName(missing.play(), 'NotSupportedError')
+	assert.equal(missing.error.code, audio.MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED)
 
 	await context.close()
 })
@@ -159,11 +159,11 @@ T.test("audio::media::element source takes the feed from the default output", as
 	await element.setSinkId({ type: 'none' })
 	element.loop = true
 	await element.play()
-	assert.equal(context._players.size, 1)
+	assert.equal(context._feedIds.size, 1)
 	await sleep(200)
 
 	const node = context.createMediaElementSource(element)
-	assert.equal(context._players.size, 0)
+	assert.equal(context._feedIds.size, 0)
 	const analyser = context.createAnalyser()
 	node.connect(analyser)
 	analyser.connect(context.destination)
@@ -177,7 +177,7 @@ T.test("audio::media::element source takes the feed from the default output", as
 
 	element.pause()
 	await element.play()
-	assert.equal(context._players.size, 0, 'the default output does nothing for a feed that a node holds')
+	assert.equal(context._feedIds.size, 0, 'the default output does nothing for a feed that a node holds')
 	element.pause()
 	await context.close()
 })
@@ -190,7 +190,7 @@ T.test("audio::media::video element", async (t) => {
 	assert.ok(element instanceof audio.HTMLVideoElement)
 	element.src = Path.join(assets, 'tone.wav')
 	await element.play()
-	assert.equal(context._players.size, 1, 'plays through the default context')
+	assert.equal(context._feedIds.size, 1, 'plays through the default context')
 	await sleep(300)
 	assert.ok(element.currentTime > 0.1, `currentTime advanced to ${element.currentTime}`)
 	element.pause()
@@ -212,13 +212,13 @@ T.test("audio::media::setSinkId moves the element to another output", async (t) 
 	await changed
 	assert.deepEqual(element.sinkId, { type: 'none' })
 	await element.play()
-	assert.equal(silent._players.size, 1)
+	assert.equal(silent._feedIds.size, 1)
 
 	const device = outputFor('')
 	await element.setSinkId('')
 	assert.equal(element.sinkId, '')
-	assert.equal(silent._players.size, 0, 'the old output lets go')
-	assert.equal(device._players.size, 1, 'the new output plays')
+	assert.equal(silent._feedIds.size, 0, 'the old output lets go')
+	assert.equal(device._feedIds.size, 1, 'the new output plays')
 	await sleep(300)
 	const before = element.currentTime
 	await sleep(200)
@@ -241,12 +241,12 @@ T.test("audio::media::the default output stops when the element is collected", a
 		await sleep(100)
 		element.pause()
 	})()
-	assert.equal(context._players.size, 1)
-	for (let i = 0; i < 10 && context._players.size > 0; i++) {
+	assert.equal(context._feedIds.size, 1)
+	for (let i = 0; i < 10 && context._feedIds.size > 0; i++) {
 		gc()
 		await sleep(50)
 	}
-	assert.equal(context._players.size, 0)
+	assert.equal(context._feedIds.size, 0)
 	await context.close()
 })
 
@@ -257,7 +257,7 @@ T.test("audio::media::the default output drives the position", async (t) => {
 	await element.setSinkId({ type: 'none' })
 	element.loop = true
 	await element.play()
-	assert.equal(context._players.size, 1)
+	assert.equal(context._feedIds.size, 1)
 	await sleep(300)
 	const before = element.currentTime
 	await sleep(200)
@@ -342,10 +342,10 @@ T.test("audio::media::the default output plays next to a stream source", async (
 	await element.setSinkId({ type: 'none' })
 	element.loop = true
 	await element.play()
-	assert.equal(context._players.size, 1)
+	assert.equal(context._feedIds.size, 1)
 	await sleep(200)
 	const read = listen(other, other.createMediaStreamSource(element.captureStream()))
-	assert.equal(context._players.size, 1, 'the stream source leaves the default output playing')
+	assert.equal(context._feedIds.size, 1, 'the stream source leaves the default output playing')
 	await sleep(600)
 	const before = element.currentTime
 	await sleep(300)
@@ -353,7 +353,7 @@ T.test("audio::media::the default output plays next to a stream source", async (
 	assert.ok(rms(read()) > 0.03, `stream source rms ${rms(read())}`)
 	element.pause()
 	await element.play()
-	assert.equal(context._players.size, 1)
+	assert.equal(context._feedIds.size, 1)
 	element.pause()
 	await other.close()
 	await context.close()
@@ -376,7 +376,7 @@ T.test("audio::media::closing one reader leaves the others playing", async (t) =
 	const before = element.currentTime
 	await sleep(300)
 	assert.ok((element.currentTime - before + 1) % 1 > 0.2, `currentTime moves on (${before}, ${element.currentTime})`)
-	assert.equal(context._players.size, 1)
+	assert.equal(context._feedIds.size, 1)
 	assert.ok(rms(read()) > 0.03, `stream source rms ${rms(read())}`)
 	element.pause()
 	await third.close()

@@ -1,3 +1,4 @@
+const REF = '__kmamal_audio_ref__'
 
 const sharedFloat32 = (length) => new Float32Array(new SharedArrayBuffer(length * 4))
 
@@ -24,6 +25,7 @@ const ownChannels = (channels) => {
 }
 
 module.exports = {
+	REF,
 	sharedFloat32,
 	sharedFloat64,
 	isShared,

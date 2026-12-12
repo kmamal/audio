@@ -1,6 +1,7 @@
 const { MAX_CHANNELS, MAX_BUFFER_LENGTH, MIN_SAMPLE_RATE, MAX_SAMPLE_RATE } = require('./constants')
-const { notSupportedError, indexSizeError, toUnsignedLong } = require('./errors')
-const { currentClient } = require('./remote/client')
+const { notSupportedError, indexSizeError } = require('./errors')
+const { toUnsignedLong } = require('./validate')
+const { isShared } = require('./remote/shared')
 
 const checkSampleRate = (sampleRate) => {
 	const rate = Number(sampleRate)
@@ -19,6 +20,8 @@ const checkCopyArray = (array, name) => {
 
 const copyChannel = (channel) => channel.buffer.detached ? channel : channel.slice()
 
+const ownedChannels = (channels) => channels.map((channel) => isShared(channel) ? channel.slice() : channel)
+
 class AudioBuffer {
 	constructor (options) {
 		if (typeof options !== 'object' || options === null) { throw new TypeError("AudioBuffer options must be an object") }
@@ -36,7 +39,6 @@ class AudioBuffer {
 		this._length = length
 		this._channels = Array.from({ length: numberOfChannels }, () => new Float32Array(length))
 		this._exposed = false
-		this._acquired = false
 		this._stale = false
 	}
 
@@ -46,7 +48,6 @@ class AudioBuffer {
 		buffer._length = channels[0].length
 		buffer._channels = channels
 		buffer._exposed = false
-		buffer._acquired = false
 		buffer._stale = false
 		for (const channel of channels) {
 			if (channel.buffer instanceof SharedArrayBuffer) { channelMemory.add(channel.buffer) }
@@ -56,34 +57,24 @@ class AudioBuffer {
 
 	_snapshot () {
 		this._stale = false
-		return { cls: 'AudioBuffer', args: [ { sampleRate: this._sampleRate, channels: this._channels } ] }
+		return { cls: 'AudioBufferData', init: { sampleRate: this._sampleRate, channels: ownedChannels(this._channels) } }
 	}
 
 	_content () {
 		return this._channels.some((channel) => channel.buffer.detached) ? null : this._channels
 	}
 
-	_acquire (local) {
-		if (this._content() === null) { return null }
+	_acquire () {
+		if (this._content() === null) { return }
 		if (this._exposed) {
 			this._channels = this._channels.map(copyChannel)
 			this._exposed = false
-			this._acquired = false
 			this._stale = true
 		}
 		if (this._stale) {
 			this._stale = false
-			const client = currentClient()
-			if (client !== null && client.owns(this)) { client.assign(this, '_channels', this._channels) }
+			if (this._ridOwner !== undefined) { this._ridOwner.assign(this, '_channels', this._channels, { copyShared: true }) }
 		}
-		if (local) { this._acquired = true }
-		return this._channels
-	}
-
-	_fork () {
-		if (!this._acquired) { return }
-		this._channels = this._channels.map(copyChannel)
-		this._acquired = false
 	}
 
 	_index (rawChannel) {
@@ -99,7 +90,6 @@ class AudioBuffer {
 
 	getChannelData (rawChannel) {
 		const channel = this._index(rawChannel)
-		this._fork()
 		this._exposed = true
 		return this._channels[channel]
 	}
@@ -116,7 +106,6 @@ class AudioBuffer {
 	copyToChannel (source, channelNumber, rawOffset = 0) {
 		checkCopyArray(source, 'source')
 		const channel = this._index(channelNumber)
-		this._fork()
 		this._stale = true
 		const destination = this._channels[channel]
 		const bufferOffset = toUnsignedLong(rawOffset)
@@ -126,7 +115,18 @@ class AudioBuffer {
 	}
 }
 
+class AudioBufferData {
+	constructor ({ sampleRate, channels }) {
+		this.sampleRate = sampleRate
+		this.length = channels[0].length
+		this._channels = channels
+	}
+
+	get numberOfChannels () { return this._channels.length }
+}
+
 module.exports = {
 	AudioBuffer,
+	AudioBufferData,
 	checkSampleRate,
 }

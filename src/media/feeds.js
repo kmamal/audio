@@ -1,3 +1,4 @@
+const { reserveAudioFeedPlayer } = require('@kmamal/media-elements')
 const { invalidStateError, notFoundError } = require('../errors')
 
 const holders = new WeakMap()
@@ -16,6 +17,20 @@ const feedId = (feed) => {
 }
 
 const elementSources = new WeakSet()
+
+const reservations = new WeakMap()
+
+const reserveShared = (context, feed, id) => {
+	if (context._target === 'closed') { return }
+	let reserved = reservations.get(context)
+	if (reserved === undefined) {
+		reserved = new Set()
+		reservations.set(context, reserved)
+	}
+	if (reserved.has(id)) { return }
+	reserved.add(id)
+	reserveAudioFeedPlayer(feed)
+}
 
 const outputs = new Map()
 
@@ -82,4 +97,5 @@ module.exports = {
 	moveDefault,
 	checkFree,
 	takeFeed,
+	reserveShared,
 }

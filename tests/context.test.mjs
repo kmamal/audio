@@ -1,7 +1,7 @@
 import T from '@kmamal/testing'
-import { audio, require, assert, near, throwsName, rejectsName, sleep, tick, RATE } from './helpers.mjs'
+import { audio, require, assert, near, throwsName, rejectsName, sleep, tick, renderSide, RATE } from './helpers.mjs'
 
-const { setLocalRendering } = require('../src/config.js')
+const { LOCAL } = require('../src/context/base.js')
 
 T.test("audio::context::realtime playback", async (t) => {
 	t.timeout(20e3)
@@ -126,13 +126,12 @@ T.test("audio::context::options and sinks", async (t) => {
 
 T.test("audio::context::destination channel count", async (t) => {
 	t.timeout(10e3)
-	setLocalRendering(true)
-	const context = new audio.AudioContext({ sinkId: { type: 'none' } })
-	setLocalRendering(false)
+	const context = new audio.AudioContext({ sinkId: { type: 'none' }, [LOCAL]: true })
 	assert.equal(context.destination.channelCount, 2)
 	assert.equal(context.destination.maxChannelCount, 8)
 	context.destination.channelCount = 6
-	assert.equal(context._sink.channels, 6)
+	await tick()
+	assert.equal(renderSide(context)._sinks.sink.channels, 6)
 	throwsName(() => { context.destination.channelCount = 9 }, 'IndexSizeError')
 	throwsName(() => { context.destination.channelCountMode = 'max' }, 'NotSupportedError')
 	await context.close()
@@ -150,4 +149,46 @@ T.test("audio::context::small render quanta keep up with the clock", async (t) =
 		assert.ok(advanced > 0.35, `quantum ${quantum} advanced ${advanced}s in 0.4s`)
 		await context.close()
 	}
+})
+
+for (const local of [ false, true ]) {
+	const mode = local ? 'local' : 'render thread'
+	const offline = (options) => new audio.OfflineAudioContext({ ...options, [LOCAL]: local })
+
+	T.test(`audio::context::offline chunked rendering (${mode})`, async (t) => {
+		t.timeout(10e3)
+		const context = offline({ length: 300, sampleRate: RATE })
+		const completions = []
+		context.oncomplete = (event) => { completions.push([ event.renderedBuffer.length, context.state ]) }
+		await rejectsName(context.startRendering(0), 'NotSupportedError')
+		await rejectsName(context.startRendering(Infinity), 'NotSupportedError')
+		const [ first, last ] = await Promise.all([ context.startRendering(200), context.startRendering(200) ])
+		assert.equal(first.length, 256)
+		assert.equal(last.length, 44)
+		await tick()
+		assert.equal(context.state, 'closed')
+		assert.deepEqual(completions, [ [ 44, 'closed' ] ])
+		await rejectsName(context.startRendering(), 'InvalidStateError')
+	})
+
+	T.test(`audio::context::offline null chunkSize renders the rest (${mode})`, async (t) => {
+		t.timeout(10e3)
+		const context = offline({ numberOfChannels: 1, length: 1000, sampleRate: RATE })
+		let completed = 0
+		context.oncomplete = () => { completed++ }
+		assert.equal((await context.startRendering(128)).length, 128)
+		assert.equal((await context.startRendering(null)).length, 872)
+		await tick()
+		assert.equal(completed, 1)
+
+		const unbounded = offline({ sampleRate: RATE })
+		assert.equal(unbounded.length, null)
+		assert.equal((await unbounded.startRendering(null)).length, 128)
+		await unbounded.close()
+	})
+}
+
+T.test("audio::context::offline length is required in the three-argument form", () => {
+	throwsName(() => new audio.OfflineAudioContext(1, null, RATE), 'NotSupportedError')
+	assert.equal(new audio.OfflineAudioContext({ length: null, sampleRate: RATE }).length, null)
 })

@@ -1,15 +1,12 @@
 const { MediaStream, MediaStreamTrack } = require('@kmamal/media-elements')
 const Decoders = require('@kmamal/media-decoders')
-const { AudioNode } = require('../audio-node')
+const { AudioNode, NodeProcessor } = require('../audio-node')
 const { invalidStateError } = require('../errors')
 const { applyChannelOptions, checkOptions } = require('./options')
 const { copyChannel, makeChannels, zeroChannels } = require('../mixing')
-const { created } = require('../remote/client')
-const { checkFree, takeFeed, feedId } = require('../media/feeds')
+const { checkFree, takeFeed, feedId, reserveShared } = require('../media/feeds')
 const { StreamReader } = require('../media/stream-reader')
 
-const ELEMENT_FEED = Symbol('elementFeed')
-const DESTINATION_FEED = Symbol('destinationFeed')
 
 const MAX_FEED_CHANNELS = 8
 
@@ -25,22 +22,27 @@ class MediaElementAudioSourceNode extends AudioNode {
 		checkAudioContext(context)
 		const options = checkOptions(rawOptions, 'MediaElementAudioSourceNode')
 		const element = options.mediaElement
-		let feed = options[ELEMENT_FEED]
-		if (feed === undefined) {
-			if (!element || typeof element.captureStream !== 'function') { throw new TypeError("mediaElement must be an HTMLMediaElement") }
-			const [ track ] = element.captureStream().getAudioTracks()
-			feed = { feed: track.feed, control: track.control, id: feedId(track.feed) }
-			checkFree(feed.feed)
-		}
+		if (!element || typeof element.captureStream !== 'function') { throw new TypeError("mediaElement must be an HTMLMediaElement") }
+		const [ track ] = element.captureStream().getAudioTracks()
+		const feed = { feed: track.feed, control: track.control, id: feedId(track.feed) }
+		checkFree(feed.feed)
 		super(context, { numberOfInputs: 0, numberOfOutputs: 1 })
-		this._element = element ?? null
-		if (options[ELEMENT_FEED] === undefined) { takeFeed(feed.feed) }
-		this._source = context._shareFeed(feed, feed.id)
-		this._gain = NaN
-		created(context, this, 'MediaElementAudioSourceNode', [ context, feed ])
+		this._element = element
+		takeFeed(feed.feed)
+		reserveShared(context, feed, feed.id)
+		this._create('MediaElementSourceProcessor', { feed })
 	}
 
 	get mediaElement () { return this._element }
+}
+
+class MediaElementSourceProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		const { feed } = init
+		this._source = this._context._shareFeed(feed, feed.id)
+		this._gain = NaN
+	}
 
 	_computeActive () { return true }
 
@@ -67,10 +69,32 @@ class TrackSourceNode extends AudioNode {
 	constructor (context, track) {
 		super(context, { numberOfInputs: 0, numberOfOutputs: 1 })
 		this._track = track
+		if (track.feed === null || track._source instanceof MediaStreamAudioDestinationNode) { return }
+		reserveShared(context, track, feedId(track.feed))
+	}
+}
+
+class TrackSourceProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		const { track } = init
+		this._track = track
 		this._source = null
-		this._silence = makeChannels(1)
+		this._silentChannels = makeChannels(1)
 		if (track.feed === null || typeof track._source?._renderTrack === 'function') { return }
-		this._source = context._shareFeed(track, track._feedId ?? feedId(track.feed))
+		this._source = this._context._shareFeed(track, track._feedId ?? feedId(track.feed))
+	}
+
+	get _breaksCycles () { return this._localSource() !== null }
+
+	_localSource () {
+		const source = this._track._source
+		return source instanceof StreamDestinationProcessor && source._context === this._context ? source : null
+	}
+
+	_predecessors () {
+		const source = this._localSource()
+		return source === null ? [] : [ source ]
 	}
 
 	_computeActive () {
@@ -86,9 +110,9 @@ class TrackSourceNode extends AudioNode {
 			if (channels !== undefined) { return channels }
 			if (track._source !== null) { return track._source._renderTrack(context, track) }
 		}
-		if (this._silence[0].length !== context._quantum) { this._silence = makeChannels(1, context._quantum) }
-		zeroChannels(this._silence)
-		return this._silence
+		if (this._silentChannels[0].length !== context._quantum) { this._silentChannels = makeChannels(1, context._quantum) }
+		zeroChannels(this._silentChannels)
+		return this._silentChannels
 	}
 
 	_process () {
@@ -110,9 +134,10 @@ class MediaStreamAudioSourceNode extends TrackSourceNode {
 		checkAudioContext(context)
 		const options = checkOptions(rawOptions, 'MediaStreamAudioSourceNode')
 		const stream = options.mediaStream
-		super(context, firstAudioTrack(stream))
+		const track = firstAudioTrack(stream)
+		super(context, track)
 		this._stream = stream
-		created(context, this, 'MediaStreamAudioSourceNode', [ context, rawOptions ])
+		this._create('TrackSourceProcessor', { track })
 	}
 
 	get mediaStream () { return this._stream }
@@ -126,7 +151,7 @@ class MediaStreamTrackAudioSourceNode extends TrackSourceNode {
 		if (!(track instanceof MediaStreamTrack)) { throw new TypeError("mediaStreamTrack must be a MediaStreamTrack") }
 		if (track.kind !== 'audio') { throw invalidStateError("the MediaStreamTrack is not an audio track") }
 		super(context, track)
-		created(context, this, 'MediaStreamTrackAudioSourceNode', [ context, rawOptions ])
+		this._create('TrackSourceProcessor', { track })
 	}
 }
 
@@ -134,29 +159,32 @@ class MediaStreamAudioDestinationNode extends AudioNode {
 	constructor (context, rawOptions) {
 		checkAudioContext(context)
 		const options = checkOptions(rawOptions, 'MediaStreamAudioDestinationNode')
-		let feed = options[DESTINATION_FEED]
 		super(context, { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 2, channelCountMode: 'explicit' })
-		if (feed === undefined) {
-			const owned = Decoders.createAudioFeed()
-			destinationFeeds.register(this, owned)
-			feed = owned.buffer
-		}
-		this._feed = feed
+		const owned = Decoders.createAudioFeed()
+		destinationFeeds.register(this, owned)
+		const feed = owned.buffer
+		this._track = new MediaStreamTrack({ kind: 'audio', label: 'MediaStreamAudioDestinationNode', source: this, feed })
+		this._stream = new MediaStream([ this._track ])
+		applyChannelOptions(this, options)
+		this._create('StreamDestinationProcessor', { feed })
+		this._send('_adoptTrack', [ this._track ])
+	}
+
+	get stream () { return this._stream }
+}
+
+class StreamDestinationProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		this._feed = init.feed
 		this._writer = null
 		this._rendered = this._inputMixes[0]
 		this._readers = new Map()
 		this._tracks = new Set()
-		this._track = new MediaStreamTrack({ kind: 'audio', label: 'MediaStreamAudioDestinationNode', source: this, feed })
-		this._stream = new MediaStream([ this._track ])
-		context._addSideNode(this)
-		applyChannelOptions(this, options)
-		created(context, this, 'MediaStreamAudioDestinationNode', [ context, rawOptions, feed ])
-		context._remote?.assign(this._track, '_id', this._track.id)
+		this._context._addSideNode(this)
 	}
 
-	_mirrorChildren () { return [ this._track, this._stream ] }
-
-	get stream () { return this._stream }
+	_adoptTrack () {}
 
 	_process (inputs) {
 		this._rendered = inputs[0]
@@ -175,7 +203,9 @@ class MediaStreamAudioDestinationNode extends AudioNode {
 		this._writer.write(inputs[0].length > MAX_FEED_CHANNELS ? inputs[0].slice(0, MAX_FEED_CHANNELS) : inputs[0])
 	}
 
-	_stopTrack (track) {
+	onTrackAdded (track) { this._tracks.add(track) }
+
+	onTrackStopped (track) {
 		this._tracks.delete(track)
 		if (this._tracks.size > 0 || this._feed === null) { return }
 		this._feed = null
@@ -183,26 +213,8 @@ class MediaStreamAudioDestinationNode extends AudioNode {
 		this._writer = null
 	}
 
-	_pull () {
-		const context = this._context
-		if (this._blockId === context._blockId) { return this._rendered }
-		this._busy = true
-		try {
-			this._render()
-		}
-		finally {
-			this._busy = false
-		}
-		this._blockId = context._blockId
-		return this._rendered
-	}
-
-	_cycleOutput () {
-		return this._rendered
-	}
-
 	_renderTrack (context) {
-		if (context === this._context) { return this._pull() }
+		if (context === this._context) { return this._rendered }
 		let reader = this._readers.get(context)
 		if (reader === undefined) {
 			reader = new StreamReader(this._context, context)
@@ -213,10 +225,11 @@ class MediaStreamAudioDestinationNode extends AudioNode {
 }
 
 module.exports = {
-	ELEMENT_FEED,
-	DESTINATION_FEED,
 	MediaElementAudioSourceNode,
+	MediaElementSourceProcessor,
 	MediaStreamAudioSourceNode,
 	MediaStreamTrackAudioSourceNode,
+	TrackSourceProcessor,
 	MediaStreamAudioDestinationNode,
+	StreamDestinationProcessor,
 }

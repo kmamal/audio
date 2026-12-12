@@ -1,12 +1,10 @@
 const { MAX_CHANNELS } = require('../constants')
-const { AudioNode } = require('../audio-node')
+const { AudioNode, NodeProcessor } = require('../audio-node')
 const { AudioParam } = require('../audio-param')
 const { invalidStateError, indexSizeError, notSupportedError } = require('../errors')
 const { defineEventHandlers, queueTask } = require('../events')
 const { makeChannels, resizeChannels, zeroChannels } = require('../mixing')
-const { PROCESSOR_PORT, getProcessor, construct, withScope, describeError } = require('../worklet')
-const { forwarding, remoteSide, notify } = require('../remote/notify')
-const { created } = require('../remote/client')
+const { getProcessor, getScopeProcessor, construct, withScope, describeError } = require('../worklet')
 const { detachPort } = require('../port')
 const { applyChannelOptions, checkOptions } = require('./options')
 
@@ -71,13 +69,9 @@ class AudioWorkletNode extends AudioNode {
 
 		super(context, { numberOfInputs, numberOfOutputs })
 		applyChannelOptions(this, options)
-		context._addSideNode(this)
 
-		this._outputChannelCount = outputChannelCount
 		this._entry = entry
-		this._failed = false
-		this._keepAlive = true
-		if (!remoteSide()) { context._liveNodes.add(this) }
+		this._hold(true)
 
 		const params = []
 		for (const descriptor of entry.descriptors) {
@@ -95,14 +89,9 @@ class AudioWorkletNode extends AudioNode {
 		}
 		this._parameters = new AudioParamMap(params)
 
-		let processorPort = options[PROCESSOR_PORT]
-		this._port = null
-		if (processorPort === undefined) {
-			const channel = new MessageChannel()
-			this._port = detachPort(channel.port1, context)
-			processorPort = channel.port2
-		}
-		detachPort(processorPort, context)
+		const channel = new MessageChannel()
+		this._port = detachPort(channel.port1, context)
+		const processorPort = detachPort(channel.port2, context)
 
 		const constructorOptions = { numberOfInputs, numberOfOutputs }
 		if (outputChannelCount !== null) { constructorOptions.outputChannelCount = outputChannelCount }
@@ -112,21 +101,74 @@ class AudioWorkletNode extends AudioNode {
 			if (options[key] !== undefined) { constructorOptions[key] = this[key] }
 		}
 
+		this._create('WorkletNodeProcessor', {
+			name: String(name),
+			parameters: params,
+			outputChannelCount,
+			constructorOptions,
+			port: processorPort,
+		})
+	}
+
+	_hold (value) {
+		const live = this._context._liveNodes
+		if (value) { live.add(this) }
+		else { live.delete(this) }
+	}
+
+	_params () { return Array.from(this._parameters.values()) }
+
+	get parameters () { return this._parameters }
+	get port () { return this._port }
+
+	_onEvent (type, data) {
+		if (type === 'keepAlive') { this._hold(data) }
+		else if (type === 'processorerror') { this._error(data) }
+	}
+
+	_error (described) {
+		const error = Object.assign(new Error(described.message), { name: described.name ?? 'Error', stack: described.stack ?? undefined })
+		const init = { message: described.message, filename: described.filename, lineno: described.lineno, colno: described.colno, error }
+		const event = typeof ErrorEvent === 'function'
+			? new ErrorEvent('processorerror', init)
+			: Object.assign(new Event('processorerror'), init)
+		this.dispatchEvent(event)
+	}
+}
+
+class WorkletNodeProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		const { context, name, parameters, outputChannelCount, constructorOptions, port } = init
+		context._addSideNode(this)
+
+		this._outputChannelCount = outputChannelCount
+		this._entry = getScopeProcessor(name, context)
+		this._failed = false
+		this._keepAlive = true
+
+		this._parameters = new Map(parameters)
+		this._paramList = Array.from(this._parameters.values())
+
+		this._constructorOptions = constructorOptions
+		this._processorPort = detachPort(port, context)
+
 		this._processor = null
-		this._inputLists = new Array(numberOfInputs)
-		this._outputLists = new Array(numberOfOutputs)
+		this._inputLists = new Array(this._numberOfInputs)
+		this._outputLists = new Array(this._numberOfOutputs)
 		this._inputCache = {}
 		this._outputCache = {}
-		this._inputCopies = new Array(numberOfInputs)
-		for (let i = 0; i < numberOfInputs; i++) { this._inputCopies[i] = makeChannels(1, context._quantum) }
+		this._inputCopies = new Array(this._numberOfInputs)
+		for (let i = 0; i < this._numberOfInputs; i++) { this._inputCopies[i] = makeChannels(1, context._quantum) }
+	}
 
-		if (context._remote !== null) {
-			created(context, this, 'AudioWorkletNode', [ context, name, rawOptions ], { port: processorPort }, { copyShared: false })
-			return
-		}
-
+	_ready () {
+		const options = this._constructorOptions
+		const port = this._processorPort
+		this._constructorOptions = null
+		this._processorPort = null
 		try {
-			this._processor = construct(context, entry, constructorOptions, processorPort)
+			this._processor = construct(this._context, this._entry, options, port)
 		}
 		catch (error) {
 			this._fail(error)
@@ -136,17 +178,7 @@ class AudioWorkletNode extends AudioNode {
 	_setKeepAlive (value) {
 		if (this._keepAlive === value) { return }
 		this._keepAlive = value
-		if (forwarding(this)) {
-			notify(this, 'keepAlive', value)
-			return
-		}
-		this._hold(value)
-	}
-
-	_hold (value) {
-		const live = this._context._liveNodes
-		if (value) { live.add(this) }
-		else { live.delete(this) }
+		this._emit('keepAlive', value)
 	}
 
 	_fail (error) {
@@ -154,30 +186,7 @@ class AudioWorkletNode extends AudioNode {
 		this._setKeepAlive(false)
 		for (const channels of this._outputs) { zeroChannels(channels) }
 		const described = describeError(error, this._entry)
-		queueTask(() => { this._error(described) })
-	}
-
-	_mirrorChildren () { return Array.from(this._parameters.values()) }
-
-	_onRemote (type, data) {
-		if (type === 'keepAlive') { this._hold(data) }
-		else if (type === 'processorerror') { this._error(data) }
-	}
-
-	get parameters () { return this._parameters }
-	get port () { return this._port }
-
-	_error (described) {
-		if (forwarding(this)) {
-			notify(this, 'processorerror', described)
-			return
-		}
-		const error = Object.assign(new Error(described.message), { name: described.name ?? 'Error', stack: described.stack ?? undefined })
-		const init = { message: described.message, filename: described.filename, lineno: described.lineno, colno: described.colno, error }
-		const event = typeof ErrorEvent === 'function'
-			? new ErrorEvent('processorerror', init)
-			: Object.assign(new Event('processorerror'), init)
-		this.dispatchEvent(event)
+		queueTask(() => { this._emit('processorerror', described) })
 	}
 
 	_paramSize (param) {
@@ -298,5 +307,6 @@ defineEventHandlers(AudioWorkletNode.prototype, [ 'processorerror' ])
 
 module.exports = {
 	AudioWorkletNode,
+	WorkletNodeProcessor,
 	AudioParamMap,
 }

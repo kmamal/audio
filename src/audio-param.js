@@ -1,5 +1,6 @@
 const { MOST_POSITIVE_FLOAT } = require('./constants')
-const { checkFinite, checkFloat, invalidStateError, notSupportedError } = require('./errors')
+const { invalidStateError, notSupportedError } = require('./errors')
+const { checkFinite, checkFloat } = require('./validate')
 const { mixAdd, makeChannels } = require('./mixing')
 
 const checkTime = (time, what = 'time') => {
@@ -12,7 +13,7 @@ const targetAt = (target, time) => target.value + (target.v0 - target.value) * M
 
 const curveEnd = (event) => event.cutoff ?? event.time + event.duration
 
-class AudioParam {
+class ParamTimeline {
 	constructor (context, options = {}) {
 		const {
 			defaultValue = 0,
@@ -37,12 +38,7 @@ class AudioParam {
 		this._target = null
 		this._events = []
 
-		this._inputs = new Set()
-		this._inputMix = makeChannels(1, context._quantum)
-
 		this._blockId = -1
-		this._values = new Float32Array(context._quantum)
-		this._constant = true
 		this._lastValue = this._defaultValue
 	}
 
@@ -51,7 +47,9 @@ class AudioParam {
 	get maxValue () { return this._maxValue }
 
 	get automationRate () { return this._automationRate }
-	set automationRate (rate) {
+	set automationRate (rate) { this._setAutomationRate(rate) }
+
+	_setAutomationRate (rate) {
 		if (rate !== 'a-rate' && rate !== 'k-rate') { throw new TypeError("automationRate must be 'a-rate' or 'k-rate'") }
 		if (this._fixedRate && rate !== this._automationRate) { throw invalidStateError(`automationRate of ${this._name} can not be changed`) }
 		this._automationRate = rate
@@ -62,15 +60,18 @@ class AudioParam {
 		return Math.fround(this._clamp(this._evaluate(this._context.currentTime)))
 	}
 
-	set value (value) {
-		const v = checkFloat(value, 'value')
+	set value (value) { this._setValue(checkFloat(value, 'value')) }
+
+	_setValue (v) {
 		if (this._events.length === 0 && this._target === null) {
 			this._v0 = v
 			this._t0 = this._context.currentTime
 			this._anchored = true
 		}
 		else {
-			this.setValueAtTime(v, this._context.currentTime)
+			const t = this._context.currentTime
+			this._checkCurveOverlap(t)
+			this._insert({ type: 'set', value: v, time: t })
 		}
 		this._lastValue = this._clamp(v)
 	}
@@ -102,7 +103,6 @@ class AudioParam {
 	}
 
 	_insert (event) {
-		if (this._context._remote !== null) { this._advance(this._context.currentTime) }
 		const events = this._events
 		let index = events.length
 		while (index > 0 && events[index - 1].time > event.time) { index-- }
@@ -307,6 +307,64 @@ class AudioParam {
 		}
 		return false
 	}
+}
+
+const PARAM_METHODS = [ 'setValueAtTime', 'linearRampToValueAtTime', 'exponentialRampToValueAtTime', 'setTargetAtTime', 'setValueCurveAtTime', 'cancelScheduledValues', 'cancelAndHoldAtTime' ]
+
+class AudioParam extends ParamTimeline {
+	constructor (context, options = {}) {
+		super(context, options)
+		context._remote.create(this, 'ParamProcessor', {
+			context,
+			name: this._name,
+			defaultValue: this._defaultValue,
+			minValue: this._minValue,
+			maxValue: this._maxValue,
+			automationRate: this._automationRate,
+			fixedRate: this._fixedRate,
+		})
+	}
+
+	_insert (event) {
+		this._advance(this._context.currentTime)
+		return super._insert(event)
+	}
+
+	_send (name, args) { this._ridOwner.send(this, name, args, { copyShared: true }) }
+
+	_setAutomationRate (rate) {
+		super._setAutomationRate(rate)
+		this._send('_setAutomationRate', [ rate ])
+	}
+
+	_setValue (v) {
+		super._setValue(v)
+		this._send('_setValue', [ v ])
+	}
+}
+
+for (const name of PARAM_METHODS) {
+	Object.defineProperty(AudioParam.prototype, name, {
+		configurable: true,
+		writable: true,
+		value: {
+			[name] (...args) {
+				ParamTimeline.prototype[name].apply(this, args)
+				this._send(name, args)
+				return this
+			},
+		}[name],
+	})
+}
+
+class ParamProcessor extends ParamTimeline {
+	constructor (init) {
+		super(init.context, init)
+		this._inputs = new Set()
+		this._inputMix = makeChannels(1, init.context._quantum)
+		this._values = new Float32Array(init.context._quantum)
+		this._constant = true
+	}
 
 	_block () {
 		const context = this._context
@@ -346,7 +404,7 @@ class AudioParam {
 			const mix = this._inputMix
 			mix[0].fill(0)
 			for (const { node, output } of this._inputs) {
-				mixAdd(mix, node._pull(output), 'speakers')
+				mixAdd(mix, node._outputs[output], 'speakers')
 			}
 			const input = mix[0]
 			if (this._automationRate === 'k-rate') {
@@ -384,5 +442,7 @@ const defineParamAccessors = (Class, names) => {
 
 module.exports = {
 	AudioParam,
+	ParamProcessor,
+	ParamTimeline,
 	defineParamAccessors,
 }

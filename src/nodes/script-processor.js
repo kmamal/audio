@@ -1,16 +1,15 @@
 const { MAX_CHANNELS } = require('../constants')
-const { AudioNode } = require('../audio-node')
+const { AudioNode, NodeProcessor } = require('../audio-node')
 const { AudioBuffer } = require('../audio-buffer')
-const { indexSizeError, notSupportedError, toUnsignedLong } = require('../errors')
+const { indexSizeError, notSupportedError } = require('../errors')
+const { toUnsignedLong } = require('../validate')
 const { defineEventHandlers } = require('../events')
-const { forwarding, notify, remoteSide } = require('../remote/notify')
-const { created } = require('../remote/client')
 const { sharedFloat32 } = require('../remote/shared')
 
 const SIZES = [ 256, 512, 1024, 2048, 4096, 8192, 16384 ]
 
 // Shared memory so the round trip to the render worker does not copy the event buffers.
-const sharedBuffer = (count, length, sampleRate) => AudioBuffer._fromChannels(Array.from({ length: count }, () => sharedFloat32(length)), sampleRate)
+const sharedChannels = (count, length) => Array.from({ length: count }, () => sharedFloat32(length))
 
 class AudioProcessingEvent extends Event {
 	constructor (type, { playbackTime, inputBuffer, outputBuffer }) {
@@ -43,17 +42,10 @@ class ScriptProcessorNode extends AudioNode {
 		})
 
 		this._bufferSize = bufferSize
-		this._inputChannels = numberOfInputChannels
 		this._outputChannels = numberOfOutputChannels
-		this._inputBuffer = null
-		this._outputQueue = []
-		this._spareOutputs = []
-		this._position = 0
 		this._listeners = 0
-		this._awaiting = 0
 
-		context._addSideNode(this)
-		created(context, this, 'ScriptProcessorNode', [ context, requestedSize, numberOfInputChannels, numberOfOutputChannels ])
+		this._create('ScriptNodeProcessor', { bufferSize, inputChannels: numberOfInputChannels, outputChannels: numberOfOutputChannels })
 	}
 
 	get bufferSize () { return this._bufferSize }
@@ -70,7 +62,6 @@ class ScriptProcessorNode extends AudioNode {
 
 	_listen (delta) {
 		this._listeners = Math.max(this._listeners + delta, 0)
-		if (remoteSide()) { return }
 		const live = this._context._liveNodes
 		if (this._listeners > 0) { live.add(this) }
 		else { live.delete(this) }
@@ -84,43 +75,36 @@ class ScriptProcessorNode extends AudioNode {
 		if (mode !== 'explicit') { throw notSupportedError("ScriptProcessorNode channelCountMode can not be changed") }
 	}
 
-	_dispatch (playbackTime, inputBuffer) {
-		const outCount = Math.max(this._outputChannels, 1)
-		const spare = this._spareOutputs.pop()
-		let outputBuffer
-		if (spare !== undefined) {
-			for (const channel of spare) { channel.fill(0) }
-			outputBuffer = AudioBuffer._fromChannels(spare, this._context.sampleRate)
-		}
-		else {
-			outputBuffer = sharedBuffer(outCount, this._bufferSize, this._context.sampleRate)
-		}
-		const event = new AudioProcessingEvent('audioprocess', { playbackTime, inputBuffer, outputBuffer })
-		this.dispatchEvent(event)
-		return outputBuffer
-	}
-
-	_onRemote (type, data) {
+	_onEvent (type, data) {
 		if (type !== 'audioprocess') { return }
-		const inputBuffer = AudioBuffer._fromChannels(data.input, this._context.sampleRate)
-		const outputBuffer = this._dispatch(data.playbackTime, inputBuffer)
-		this._context._remote.send(this, '_pushOutput', [ outputBuffer._channels, data.frame ])
+		const { sampleRate } = this._context
+		const inputBuffer = AudioBuffer._fromChannels(data.input, sampleRate)
+		const outputBuffer = AudioBuffer._fromChannels(sharedChannels(Math.max(this._outputChannels, 1), this._bufferSize), sampleRate)
+		this.dispatchEvent(new AudioProcessingEvent('audioprocess', { playbackTime: data.playbackTime, inputBuffer, outputBuffer }))
+		this._ridOwner.send(this, '_pushOutput', [ outputBuffer._channels, data.frame ])
+	}
+}
+
+class ScriptNodeProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		const { context, bufferSize, inputChannels, outputChannels } = init
+		this._bufferSize = bufferSize
+		this._inputChannels = inputChannels
+		this._outputChannels = outputChannels
+		this._inputBuffer = null
+		this._outputQueue = []
+		this._position = 0
+		this._awaiting = 0
+		context._addSideNode(this)
 	}
 
-	_pushOutput (channels, frame, recycle = false) {
-		this._outputQueue.push({ frame, channels, recycle })
+	_pushOutput (channels, frame) {
+		this._outputQueue.push({ frame, channels })
 		if (this._awaiting > 0) {
 			this._awaiting--
 			this._context._releaseRender()
 		}
-	}
-
-	_retire (entry) {
-		if (entry.recycle && this._spareOutputs.length < 2) { this._spareOutputs.push(entry.channels) }
-	}
-
-	_makeInputBuffer () {
-		return sharedBuffer(Math.max(this._inputChannels, 1), this._bufferSize, this._context.sampleRate)
 	}
 
 	_process (inputs) {
@@ -132,14 +116,14 @@ class ScriptProcessorNode extends AudioNode {
 		const size = this._bufferSize
 		const blockStart = context._frame
 
-		if (this._inputBuffer === null) { this._inputBuffer = this._makeInputBuffer() }
+		if (this._inputBuffer === null) { this._inputBuffer = sharedChannels(Math.max(this._inputChannels, 1), size) }
 
 		let i = 0
 		while (i < N) {
 			const take = Math.min(N - i, size - this._position)
 			const inputBuffer = this._inputBuffer
 			for (let c = 0; c < this._inputChannels; c++) {
-				inputBuffer.getChannelData(c).set(input[Math.min(c, input.length - 1)].subarray(i, i + take), this._position)
+				inputBuffer[c].set(input[Math.min(c, input.length - 1)].subarray(i, i + take), this._position)
 			}
 			this._position += take
 
@@ -147,17 +131,12 @@ class ScriptProcessorNode extends AudioNode {
 				this._position = 0
 				const frame = blockStart + i + take + size
 				const playbackTime = frame / context.sampleRate
-				if (forwarding(this)) {
-					notify(this, 'audioprocess', { playbackTime, frame, input: inputBuffer._channels })
-					if (context._holdRender !== undefined) {
-						this._awaiting++
-						context._holdRender()
-					}
+				this._emit('audioprocess', { playbackTime, frame, input: inputBuffer })
+				if (context._holdRender !== undefined) {
+					this._awaiting++
+					context._holdRender()
 				}
-				else {
-					this._pushOutput(this._dispatch(playbackTime, inputBuffer)._channels, frame, true)
-				}
-				this._inputBuffer = this._makeInputBuffer()
+				this._inputBuffer = sharedChannels(Math.max(this._inputChannels, 1), size)
 			}
 
 			this._readOutput(blockStart + i, out, i, take)
@@ -171,7 +150,7 @@ class ScriptProcessorNode extends AudioNode {
 		let done = 0
 		while (done < count) {
 			const at = frame + done
-			while (queue.length > 0 && queue[0].frame + size <= at) { this._retire(queue.shift()) }
+			while (queue.length > 0 && queue[0].frame + size <= at) { queue.shift() }
 			if (queue.length === 0) { return }
 			const { frame: start, channels } = queue[0]
 			if (start > at) {
@@ -184,7 +163,7 @@ class ScriptProcessorNode extends AudioNode {
 				for (let c = 0; c < out.length; c++) { out[c].set(channels[c].subarray(from, from + n), offset + done) }
 			}
 			done += n
-			if (from + n >= size) { this._retire(queue.shift()) }
+			if (from + n >= size) { queue.shift() }
 		}
 	}
 }
@@ -193,5 +172,6 @@ defineEventHandlers(ScriptProcessorNode.prototype, [ 'audioprocess' ])
 
 module.exports = {
 	ScriptProcessorNode,
+	ScriptNodeProcessor,
 	AudioProcessingEvent,
 }

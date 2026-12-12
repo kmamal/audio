@@ -4,10 +4,9 @@ import Path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { audio, assert, near, render, sleep, throwsName, require, RATE } from './helpers.mjs'
 
-const { currentClient } = require('../src/remote/client.js')
 const { CLOCK } = require('../src/context/clock.js')
 
-const { setLocalRendering } = require('../src/config.js')
+const { LOCAL } = require('../src/context/base.js')
 
 const silentContext = (options = {}) => new audio.AudioContext({ sinkId: { type: 'none' }, sampleRate: RATE, ...options })
 
@@ -38,8 +37,8 @@ T.test("audio::regressions::worklet ports keep the process alive until the conte
 T.test("audio::regressions::an active worklet node survives garbage collection", () => {
 	const script = `
 		const audio = require(${JSON.stringify(Path.join(import.meta.dirname, '../src/index.js'))})
-		require(${JSON.stringify(Path.join(import.meta.dirname, '../src/config.js'))}).setLocalRendering(process.env.WORKERS !== '1')
-		const context = new audio.AudioContext({ sinkId: { type: 'none' } })
+		const { LOCAL } = require(${JSON.stringify(Path.join(import.meta.dirname, '../src/context/base.js'))})
+		const context = new audio.AudioContext({ sinkId: { type: 'none' }, [LOCAL]: process.env.WORKERS !== '1' })
 		const source = 'class P extends AudioWorkletProcessor { constructor () { super(); this.start = currentTime } process () { if (currentTime - this.start >= 0.3) { this.port.postMessage("done"); return false } return true } } registerProcessor("p", P)'
 		context.audioWorklet.addModule('data:text/javascript,' + encodeURIComponent(source)).then(() => {
 			const node = new audio.AudioWorkletNode(context, 'p')
@@ -57,18 +56,18 @@ T.test("audio::regressions::an active worklet node survives garbage collection",
 T.test("audio::regressions::a script processor with a listener survives garbage collection", () => {
 	const script = `
 		const audio = require(${JSON.stringify(Path.join(import.meta.dirname, '../src/index.js'))})
-		require(${JSON.stringify(Path.join(import.meta.dirname, '../src/config.js'))}).setLocalRendering(process.env.WORKERS !== '1')
-		const context = new audio.AudioContext({ sinkId: { type: 'none' } })
+		const { LOCAL } = require(${JSON.stringify(Path.join(import.meta.dirname, '../src/context/base.js'))})
+		const context = new audio.AudioContext({ sinkId: { type: 'none' }, [LOCAL]: process.env.WORKERS !== '1' })
 		const source = context.createConstantSource()
 		let fired = false
 		source.connect(context.createScriptProcessor(256, 1, 1)).onaudioprocess = () => {
 			if (fired) { return }
 			fired = true
-			context.close().then(() => { process.stdout.write('done') })
+			context.close().then(() => { clearTimeout(timeout); process.stdout.write('done') })
 		}
 		source.start()
 		setInterval(() => { globalThis.gc() }, 20).unref()
-		setTimeout(() => { process.stdout.write('timeout'); process.exit(1) }, 5000).unref()
+		const timeout = setTimeout(() => { process.stdout.write('timeout'); process.exit(1) }, 5000)
 	`
 	for (const workers of [ '0', '1' ]) {
 		const result = spawnSync(process.execPath, [ '--expose-gc', '-e', script ], { encoding: 'utf8', timeout: 20e3, env: { ...process.env, WORKERS: workers } })
@@ -109,8 +108,8 @@ T.test("audio::regressions::a new render thread replaces a dead one", async (t) 
 	let errors = 0
 	first.onerror = () => { errors++ }
 	await sleep(100)
-	const dead = currentClient()
-	await dead._worker.terminate()
+	const dead = first._remote
+	await dead._channel.terminate()
 	await sleep(50)
 	assert.equal(errors, 1)
 	assert.equal(first.state, 'closed')
@@ -247,32 +246,26 @@ T.test("audio::regressions::processors registered after addModule() are known to
 T.test("audio::regressions::rendering starts after the graph is built", async (t) => {
 	t.timeout(10e3)
 	for (const workers of [ true, false ]) {
-		setLocalRendering(!workers)
-		try {
-			const context = silentContext({ sampleRate: 16384 })
-			assert.equal(context.currentTime, 0)
-			const pulse = new audio.AudioBuffer({ length: 4096, sampleRate: 16384 })
-			pulse.getChannelData(0).fill(1)
-			const convolver = new audio.ConvolverNode(context, { buffer: pulse, disableNormalization: true })
-			const source = new audio.ConstantSourceNode(context, { offset: 0 })
-			const start = context.currentTime + 256 / 16384
-			source.offset.setValueAtTime(1, start)
-			const recorder = context.createScriptProcessor(1024, 1, 1)
-			const captured = []
-			recorder.onaudioprocess = (event) => { captured.push(Float32Array.from(event.inputBuffer.getChannelData(0))) }
-			source.connect(convolver).connect(recorder).connect(context.destination)
-			source.start()
-			while (captured.length < 4) { await sleep(20) }
-			const data = new Float32Array(4096)
-			for (let i = 0; i < 4; i++) { data.set(captured[i], i * 1024) }
-			near(data[255], 0, 1e-4, `workers: ${workers}`)
-			near(data[256], 1, 1e-4, `workers: ${workers}`)
-			near(data[256 + 1000], 1001, 1e-2, `workers: ${workers}`)
-			await context.close()
-		}
-		finally {
-			setLocalRendering(false)
-		}
+		const context = silentContext({ sampleRate: 16384, [LOCAL]: !workers })
+		assert.equal(context.currentTime, 0)
+		const pulse = new audio.AudioBuffer({ length: 4096, sampleRate: 16384 })
+		pulse.getChannelData(0).fill(1)
+		const convolver = new audio.ConvolverNode(context, { buffer: pulse, disableNormalization: true })
+		const source = new audio.ConstantSourceNode(context, { offset: 0 })
+		const start = context.currentTime + 256 / 16384
+		source.offset.setValueAtTime(1, start)
+		const recorder = context.createScriptProcessor(1024, 1, 1)
+		const captured = []
+		recorder.onaudioprocess = (event) => { captured.push(Float32Array.from(event.inputBuffer.getChannelData(0))) }
+		source.connect(convolver).connect(recorder).connect(context.destination)
+		source.start()
+		while (captured.length < 4) { await sleep(20) }
+		const data = new Float32Array(4096)
+		for (let i = 0; i < 4; i++) { data.set(captured[i], i * 1024) }
+		near(data[255], 0, 1e-4, `workers: ${workers}`)
+		near(data[256], 1, 1e-4, `workers: ${workers}`)
+		near(data[256 + 1000], 1001, 1e-2, `workers: ${workers}`)
+		await context.close()
 	}
 })
 

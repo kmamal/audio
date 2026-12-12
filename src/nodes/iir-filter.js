@@ -1,7 +1,6 @@
-const { AudioNode } = require('../audio-node')
+const { AudioNode, NodeProcessor } = require('../audio-node')
 const { notSupportedError, invalidStateError, invalidAccessError } = require('../errors')
 const { applyChannelOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 const MAX_ORDER = 20
 
@@ -28,52 +27,9 @@ class IIRFilterNode extends AudioNode {
 		const a0 = feedback[0]
 		this._b = feedforward.map((x) => x / a0)
 		this._a = feedback.map((x) => x / a0)
-		this._order = Math.max(this._b.length, this._a.length)
-		this._states = []
 
 		applyChannelOptions(this, options)
-		created(context, this, 'IIRFilterNode', [ context, rawOptions ])
-	}
-
-	_tailFrames () { return this._context.sampleRate * 0.2 }
-
-	_process (inputs) {
-		const input = inputs[0]
-		const N = this._context._quantum
-		const count = input.length
-		const out = this._setOutputChannels(0, count)
-		const order = this._order
-		const b = this._b
-		const a = this._a
-
-		while (this._states.length < count) { this._states.push({ x: new Float64Array(order), y: new Float64Array(order), index: 0 }) }
-		if (this._states.length > count) { this._states.length = count }
-
-		for (let c = 0; c < count; c++) {
-			const src = input[c]
-			const dst = out[c]
-			const state = this._states[c]
-			const xs = state.x
-			const ys = state.y
-			let index = state.index
-
-			for (let i = 0; i < N; i++) {
-				xs[index] = src[i]
-				let y = 0
-				for (let k = 0; k < b.length; k++) {
-					y += b[k] * xs[(index - k + order) % order]
-				}
-				for (let k = 1; k < a.length; k++) {
-					y -= a[k] * ys[(index - k + order) % order]
-				}
-				if (!Number.isFinite(y)) { y = 0 }
-				ys[index] = y
-				dst[i] = y
-				index = (index + 1) % order
-			}
-
-			state.index = index
-		}
+		this._create('IIRFilterProcessor', { b: this._b, a: this._a })
 	}
 
 	getFrequencyResponse (frequencyHz, magResponse, phaseResponse) {
@@ -117,4 +73,58 @@ class IIRFilterNode extends AudioNode {
 	}
 }
 
-module.exports = { IIRFilterNode }
+class IIRFilterProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		this._b = init.b
+		this._a = init.a
+		this._order = Math.max(this._b.length, this._a.length)
+		this._states = []
+	}
+
+	_tailFrames () { return this._context.sampleRate * 0.2 }
+
+	_process (inputs) {
+		const input = inputs[0]
+		const N = this._context._quantum
+		const count = input.length
+		const out = this._setOutputChannels(0, count)
+		const order = this._order
+		const b = this._b
+		const a = this._a
+
+		while (this._states.length < count) { this._states.push({ x: new Float64Array(order), y: new Float64Array(order), index: 0 }) }
+		if (this._states.length > count) { this._states.length = count }
+
+		for (let c = 0; c < count; c++) {
+			const src = input[c]
+			const dst = out[c]
+			const state = this._states[c]
+			const xs = state.x
+			const ys = state.y
+			let index = state.index
+
+			for (let i = 0; i < N; i++) {
+				xs[index] = src[i]
+				let y = 0
+				for (let k = 0; k < b.length; k++) {
+					y += b[k] * xs[(index - k + order) % order]
+				}
+				for (let k = 1; k < a.length; k++) {
+					y -= a[k] * ys[(index - k + order) % order]
+				}
+				if (!Number.isFinite(y)) { y = 0 }
+				ys[index] = y
+				dst[i] = y
+				index = (index + 1) % order
+			}
+
+			state.index = index
+		}
+	}
+}
+
+module.exports = {
+	IIRFilterNode,
+	IIRFilterProcessor,
+}

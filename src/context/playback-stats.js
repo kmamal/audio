@@ -10,7 +10,6 @@ class AudioPlaybackStats {
 	_current () {
 		if (this._snapshot !== null) { return this._snapshot }
 		const context = this._context
-		if (context._remote === null) { context._catchUp() }
 		const clock = context._clock
 		const sampleRate = context._sampleRate
 		const rendered = clock[CLOCK.RENDERED]

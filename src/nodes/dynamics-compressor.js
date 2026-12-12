@@ -1,9 +1,8 @@
-const { AudioNode } = require('../audio-node')
+const { AudioNode, NodeProcessor } = require('../audio-node')
 const { AudioParam, defineParamAccessors } = require('../audio-param')
 const { notSupportedError } = require('../errors')
 const { sharedFloat32 } = require('../remote/shared')
 const { applyChannelOptions, applyParamOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 const LOOKAHEAD_SECONDS = 0.006
 const METER_RELEASE = 0.325
@@ -26,22 +25,13 @@ class DynamicsCompressorNode extends AudioNode {
 		this._release = param('release', 0.25, 0, 1)
 
 		this._shared = sharedFloat32(1)
-		this._envelopeDb = 0
-		this._lookahead = Math.round(LOOKAHEAD_SECONDS * context.sampleRate)
-		this._delays = []
-		this._delayIndex = 0
 
 		applyChannelOptions(this, options)
 		applyParamOptions(this, options, [ 'threshold', 'knee', 'ratio', 'attack', 'release' ])
-		created(context, this, 'DynamicsCompressorNode', [ context, rawOptions ])
+		this._create('DynamicsCompressorProcessor', { shared: this._shared })
 	}
 
 	get reduction () { return this._shared[0] }
-
-	get _reduction () { return this._shared[0] }
-	set _reduction (value) { this._shared[0] = value }
-
-	_adoptShared (shared) { this._shared = shared }
 
 	_setChannelCount (count) {
 		if (count > 2) { throw notSupportedError("DynamicsCompressorNode channelCount must be 1 or 2") }
@@ -52,6 +42,22 @@ class DynamicsCompressorNode extends AudioNode {
 		if (mode === 'max') { throw notSupportedError("DynamicsCompressorNode does not support channelCountMode 'max'") }
 		this._channelCountMode = mode
 	}
+}
+
+defineParamAccessors(DynamicsCompressorNode, [ 'threshold', 'knee', 'ratio', 'attack', 'release' ])
+
+class DynamicsCompressorProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		this._shared = init.shared
+		this._envelopeDb = 0
+		this._lookahead = Math.round(LOOKAHEAD_SECONDS * this._context.sampleRate)
+		this._delays = []
+		this._delayIndex = 0
+	}
+
+	get _reduction () { return this._shared[0] }
+	set _reduction (value) { this._shared[0] = value }
 
 	_tailFrames () { return this._lookahead + this.release.value * this._context.sampleRate }
 
@@ -127,6 +133,7 @@ class DynamicsCompressorNode extends AudioNode {
 	}
 }
 
-defineParamAccessors(DynamicsCompressorNode, [ 'threshold', 'knee', 'ratio', 'attack', 'release' ])
-
-module.exports = { DynamicsCompressorNode }
+module.exports = {
+	DynamicsCompressorNode,
+	DynamicsCompressorProcessor,
+}

@@ -1,27 +1,23 @@
 const { AudioParam, defineParamAccessors } = require('./audio-param')
-const { checkFloat } = require('./errors')
+const { checkFloat } = require('./validate')
+const { Processor } = require('./render/processor')
+
+const NAMES = [ 'positionX', 'positionY', 'positionZ', 'forwardX', 'forwardY', 'forwardZ', 'upX', 'upY', 'upZ' ]
+const DEFAULTS = [ 0, 0, 0, 0, 0, -1, 0, 1, 0 ]
 
 class AudioListener {
 	constructor (context) {
 		this._context = context
-		const param = (name, defaultValue) => new AudioParam(context, { name: `AudioListener.${name}`, defaultValue })
-		this._positionX = param('positionX', 0)
-		this._positionY = param('positionY', 0)
-		this._positionZ = param('positionZ', 0)
-		this._forwardX = param('forwardX', 0)
-		this._forwardY = param('forwardY', 0)
-		this._forwardZ = param('forwardZ', -1)
-		this._upX = param('upX', 0)
-		this._upY = param('upY', 1)
-		this._upZ = param('upZ', 0)
-
-		this._blockId = -1
-		this._blocks = { values: new Array(9), constant: true }
+		const params = {}
+		for (let k = 0; k < NAMES.length; k++) {
+			const name = NAMES[k]
+			params[name] = new AudioParam(context, { name: `AudioListener.${name}`, defaultValue: DEFAULTS[k] })
+			this[`_${name}`] = params[name]
+		}
+		context._remote.create(this, 'ListenerProcessor', { context, params })
 	}
 
-	_mirrorChildren () {
-		return [ this.positionX, this.positionY, this.positionZ, this.forwardX, this.forwardY, this.forwardZ, this.upX, this.upY, this.upZ ]
-	}
+	_params () { return NAMES.map((name) => this[`_${name}`]) }
 
 	setPosition (x, y, z) {
 		const values = [ checkFloat(x, 'x'), checkFloat(y, 'y'), checkFloat(z, 'z') ]
@@ -39,13 +35,28 @@ class AudioListener {
 		this.upY.value = values[4]
 		this.upZ.value = values[5]
 	}
+}
+
+defineParamAccessors(AudioListener, NAMES)
+
+class ListenerProcessor extends Processor {
+	constructor ({ context, params }) {
+		super()
+		this._context = context
+		for (const name of NAMES) { this[`_${name}`] = params[name] }
+		this._blockId = -1
+		this._blocks = { values: new Array(9), constant: true }
+		context._listener = this
+	}
+
+	_params () { return NAMES.map((name) => this[`_${name}`]) }
 
 	_block () {
 		const context = this._context
 		const blocks = this._blocks
 		if (this._blockId === context._blockId) { return blocks }
 		this._blockId = context._blockId
-		const params = [ this.positionX, this.positionY, this.positionZ, this.forwardX, this.forwardY, this.forwardZ, this.upX, this.upY, this.upZ ]
+		const params = this._params()
 		let constant = true
 		for (let k = 0; k < 9; k++) {
 			blocks.values[k] = params[k]._block()
@@ -56,6 +67,9 @@ class AudioListener {
 	}
 }
 
-defineParamAccessors(AudioListener, [ 'positionX', 'positionY', 'positionZ', 'forwardX', 'forwardY', 'forwardZ', 'upX', 'upY', 'upZ' ])
+defineParamAccessors(ListenerProcessor, NAMES)
 
-module.exports = { AudioListener }
+module.exports = {
+	AudioListener,
+	ListenerProcessor,
+}

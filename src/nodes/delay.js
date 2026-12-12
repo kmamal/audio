@@ -1,8 +1,8 @@
-const { AudioNode } = require('../audio-node')
+const { AudioNode, NodeProcessor } = require('../audio-node')
 const { AudioParam, defineParamAccessors } = require('../audio-param')
-const { notSupportedError, checkFinite } = require('../errors')
+const { notSupportedError } = require('../errors')
+const { checkFinite } = require('../validate')
 const { applyChannelOptions, applyParamOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 class DelayNode extends AudioNode {
 	constructor (context, rawOptions) {
@@ -12,21 +12,27 @@ class DelayNode extends AudioNode {
 		const maxDelayTime = options.maxDelayTime === undefined ? 1 : checkFinite(options.maxDelayTime, 'maxDelayTime')
 		if (maxDelayTime <= 0 || maxDelayTime >= 180) { throw notSupportedError("maxDelayTime must be greater than 0 and less than 180") }
 
-		const N = context._quantum
 		this._maxDelayTime = maxDelayTime
-		this._maxDelayFrames = Math.ceil(maxDelayTime * context.sampleRate)
-		this._size = Math.ceil((this._maxDelayFrames + N + 1) / N) * N
 		this._delayTime = new AudioParam(context, { name: 'DelayNode.delayTime', defaultValue: 0, minValue: 0, maxValue: maxDelayTime })
 
+		applyChannelOptions(this, options)
+		applyParamOptions(this, options, [ 'delayTime' ])
+		this._create('DelayProcessor', { maxDelayTime })
+	}
+}
+
+defineParamAccessors(DelayNode, [ 'delayTime' ])
+
+class DelayProcessor extends NodeProcessor {
+	constructor (init) {
+		super(init)
+		const N = this._context._quantum
+		this._maxDelayFrames = Math.ceil(init.maxDelayTime * this._context.sampleRate)
+		this._size = Math.ceil((this._maxDelayFrames + N + 1) / N) * N
 		this._lines = []
 		this._blockChannels = new Uint8Array(this._size / N)
 		this._write = 0
 		this._breaksCycles = true
-		this._inCycle = false
-
-		applyChannelOptions(this, options)
-		applyParamOptions(this, options, [ 'delayTime' ])
-		created(context, this, 'DelayNode', [ context, rawOptions ])
 	}
 
 	_tailFrames () { return this._maxDelayFrames }
@@ -88,15 +94,9 @@ class DelayNode extends AudioNode {
 		return Math.min(Math.max(frames, 0), this._maxDelayFrames)
 	}
 
-	_pull (output = 0) {
-		if (!this._inCycle || this._muted) { return super._pull(output) }
-		const context = this._context
-		if (this._blockId !== context._blockId) {
-			this._blockId = context._blockId
-			this._readLine()
-			context._deferred.push(this)
-		}
-		return this._outputs[output]
+	_renderQuantum () {
+		if (this._inCycle) { this._readLine() }
+		else { super._renderQuantum() }
 	}
 
 	_readLine () {
@@ -121,7 +121,7 @@ class DelayNode extends AudioNode {
 		}
 	}
 
-	_deferredProcess () {
+	_writeFeedback () {
 		this._gatherInputs()
 		this._writeBlock(this._inputBlocks[0])
 		this._write = (this._write + this._context._quantum) % this._size
@@ -154,6 +154,7 @@ class DelayNode extends AudioNode {
 	}
 }
 
-defineParamAccessors(DelayNode, [ 'delayTime' ])
-
-module.exports = { DelayNode }
+module.exports = {
+	DelayNode,
+	DelayProcessor,
+}

@@ -2,18 +2,20 @@ const { RENDER_QUANTUM, MAX_RENDER_QUANTUM_SECONDS } = require('../constants')
 const { AudioBuffer, checkSampleRate } = require('../audio-buffer')
 const { AudioListener } = require('../audio-listener')
 const { PeriodicWave } = require('../periodic-wave')
-const { AudioWorklet } = require('../worklet')
+const { AudioWorklet, getRemoteProcessors, loadModule, snapshotRegistry } = require('../worklet')
 const { decode } = require('../decode')
 const { sharedFloat64 } = require('../remote/shared')
+const { getClient } = require('../remote/client')
 const { checkFetch, checkResolve } = require('../config')
-const { CLOCK_SLOTS } = require('./clock')
+const { CLOCK, CLOCK_SLOTS } = require('./clock')
 const { HRTFDatabase } = require('../dsp/hrtf')
-const { encodingError, indexSizeError, notSupportedError, toUnsignedLong } = require('../errors')
+const { encodingError, indexSizeError, notSupportedError } = require('../errors')
+const { toUnsignedLong } = require('../validate')
 const { defineEventHandlers, queueTask } = require('../events')
 const { releasePorts } = require('../port')
-const { mixAdd, resizeChannels } = require('../mixing')
-const { reserveAudioFeedPlayer } = require('@kmamal/media-elements')
-const { FeedSource } = require('../media/feed-source')
+const { FeedMixer } = require('../media/feed-mixer')
+const { registerContext } = require('../nodes/options')
+const { Processor } = require('../render/processor')
 
 const { AudioDestinationNode } = require('../nodes/destination')
 const { GainNode } = require('../nodes/gain')
@@ -32,7 +34,9 @@ const { StereoPannerNode } = require('../nodes/stereo-panner')
 const { PannerNode } = require('../nodes/panner')
 const { AnalyserNode } = require('../nodes/analyser')
 const { ScriptProcessorNode } = require('../nodes/script-processor')
-const { stronglyConnectedComponents } = require('../graph')
+const { renderPlan } = require('../graph')
+
+const LOCAL = Symbol('local')
 
 const resolveRenderQuantum = (hint, sampleRate) => {
 	if (hint === undefined || hint === 'default' || hint === 'hardware') { return RENDER_QUANTUM }
@@ -45,47 +49,40 @@ const resolveRenderQuantum = (hint, sampleRate) => {
 }
 
 class BaseAudioContext extends EventTarget {
-	constructor ({ sampleRate, destination, renderSizeHint, fetch, resolve }) {
+	constructor ({ sampleRate, destination, renderSizeHint, fetch, resolve, local }) {
 		super()
+		registerContext(this)
 		this._fetch = checkFetch(fetch)
 		this._resolve = checkResolve(resolve)
 		this._sampleRate = checkSampleRate(sampleRate)
 		this._quantum = resolveRenderQuantum(renderSizeHint, this._sampleRate)
 		this._clock = sharedFloat64(CLOCK_SLOTS)
-		this._remote = null
+		this._remote = getClient(local)
 		this._state = 'suspended'
-		this._activeSources = new Set()
-		this._sideNodes = new Set()
-		this._liveNodes = new Set()
 		this._audioWorklet = null
-		this._graphDirty = false
-		this._deferred = []
 		this._sharedHRTF = false
 		this._sharedWaves = null
+		this._liveNodes = new Set()
 		this._ports = new Set()
-		this._feedSources = new Set()
-		this._sharedFeeds = new Map()
-		this._players = new Map()
-		this._playerMix = []
+		this._destinationOptions = destination
+		this._destination = null
+		this._listener = null
+	}
 
-		this._destination = new AudioDestinationNode(this, destination)
+	_createRenderer (cls, init) {
+		this._remote.create(this, cls, { ...init, sampleRate: this._sampleRate, quantum: this._quantum, clock: this._clock })
+		this._destination = new AudioDestinationNode(this, this._destinationOptions)
 		this._listener = new AudioListener(this)
 	}
 
-	get _frame () { return this._clock[0] }
-	set _frame (frame) { this._clock[0] = frame }
+	_send (name, args = []) { this._remote.send(this, name, args) }
 
-	get _blockId () { return this._clock[1] }
-	set _blockId (id) { this._clock[1] = id }
-
-	get _shared () { return this._clock }
-
-	_adoptShared (clock) {
-		clock.set(this._clock)
-		this._clock = clock
+	_invoke (method, args = [], options = {}) {
+		return this._remote.request('invoke', { target: this, method, args }, [], options)
 	}
 
-	_mirrorChildren () { return [ this._destination, this._listener ] }
+	get _frame () { return this._clock[CLOCK.FRAME] }
+	get _blockId () { return this._clock[CLOCK.BLOCK_ID] }
 
 	get destination () { return this._destination }
 	get listener () { return this._listener }
@@ -97,6 +94,10 @@ class BaseAudioContext extends EventTarget {
 	get audioWorklet () {
 		if (this._audioWorklet === null) { this._audioWorklet = new AudioWorklet(this) }
 		return this._audioWorklet
+	}
+
+	_onEvent (type, data) {
+		if (type === 'processorRegistered') { getRemoteProcessors(this).set(data.name, { descriptors: data.descriptors }) }
 	}
 
 	_applyState (state) {
@@ -114,139 +115,17 @@ class BaseAudioContext extends EventTarget {
 		queueTask(() => { this.dispatchEvent(new Event('statechange')) })
 	}
 
-	_graphChanged () { this._graphDirty = true }
-
 	_prepareHRTF () {
-		const database = HRTFDatabase.for(this._sampleRate)
-		if (this._remote === null || this._sharedHRTF) { return }
+		if (this._sharedHRTF) { return }
 		this._sharedHRTF = true
-		this._remote.send(this, '_adoptHRTF', [ database._shared() ])
+		this._send('_adoptHRTF', [ HRTFDatabase.for(this._sampleRate)._shared() ])
 	}
 
-	_adoptHRTF (parts) { HRTFDatabase.adopt(this._sampleRate, parts) }
-
 	_prepareWave (type, wave) {
-		const tables = wave._getTables()
-		if (this._remote === null) { return }
 		if (this._sharedWaves === null) { this._sharedWaves = new Set() }
 		if (this._sharedWaves.has(type)) { return }
 		this._sharedWaves.add(type)
-		this._remote.send(this, '_adoptBasicWave', [ type, tables ])
-	}
-
-	_adoptBasicWave (type, tables) { PeriodicWave._adoptBasic(type, tables) }
-
-	_addSideNode (node) { this._sideNodes.add(new WeakRef(node)) }
-
-	_liveSideNodes () {
-		const nodes = []
-		for (const ref of this._sideNodes) {
-			const node = ref.deref()
-			if (node === undefined) { this._sideNodes.delete(ref) }
-			else { nodes.push(node) }
-		}
-		return nodes
-	}
-
-	_graphRoots () {
-		return [ this._destination, ...this._liveSideNodes(), ...this._activeSources ]
-	}
-
-	_updateGraph () {
-		this._graphDirty = false
-		const components = stronglyConnectedComponents(this._graphRoots())
-		for (const component of components) {
-			for (const node of component) {
-				node._muted = false
-				if (node._breaksCycles) { node._inCycle = false }
-			}
-		}
-		for (const component of components) {
-			const cyclic = component.length > 1 || component[0]._predecessors().includes(component[0])
-			if (!cyclic) { continue }
-			const delays = component.filter((node) => node._breaksCycles)
-			if (delays.length > 0) {
-				for (const node of delays) { node._inCycle = true }
-			}
-			else {
-				for (const node of component) { node._muted = true }
-			}
-		}
-	}
-
-	_renderBlock () {
-		if (this._graphDirty) { this._updateGraph() }
-		this._blockId++
-		const output = this._destination._pull()
-		for (const ref of this._sideNodes) {
-			const node = ref.deref()
-			if (node === undefined) {
-				this._sideNodes.delete(ref)
-				this._graphDirty = true
-			}
-			else if (node._blockId !== this._blockId) { node._pull(0) }
-		}
-		for (const source of this._activeSources) {
-			if (source._blockId !== this._blockId) { source._pull(0) }
-		}
-		const deferred = this._deferred
-		for (let i = 0; i < deferred.length; i++) { deferred[i]._deferredProcess() }
-		deferred.length = 0
-		this._frame += this._quantum
-		if (this._players.size === 0) { return output }
-
-		const mix = resizeChannels(this._playerMix, output.length, this._quantum)
-		this._playerMix = mix
-		for (let c = 0; c < output.length; c++) { mix[c].set(output[c]) }
-		for (const source of this._players.values()) { mixAdd(mix, source.render(this), 'speakers') }
-		return mix
-	}
-
-	_feedLatency () { return 0 }
-
-	_playFeed (feed, id) {
-		if (this._players.has(id) || this._target === 'closed') { return }
-		if (this._remote !== null) {
-			this._players.set(id, null)
-			reserveAudioFeedPlayer(feed)
-			this._remote.send(this, '_playFeed', [ feed, id ])
-			return
-		}
-		const source = new FeedSource(feed, this, { primary: true })
-		this._players.set(id, source)
-		this._feedSources.add(source)
-	}
-
-	_stopFeed (id) {
-		if (!this._players.has(id)) { return }
-		const source = this._players.get(id)
-		this._players.delete(id)
-		if (this._remote !== null) {
-			this._remote.send(this, '_stopFeed', [ id ])
-			return
-		}
-		this._feedSources.delete(source)
-		source.close()
-	}
-
-	_shareFeed (feed, id) {
-		if (this._target === 'closed') { return null }
-		if (this._sharedFeeds.has(id)) { return this._sharedFeeds.get(id) }
-		let source = null
-		if (this._remote !== null) { reserveAudioFeedPlayer(feed) }
-		else {
-			source = new FeedSource(feed, this, { applyVolume: false })
-			this._feedSources.add(source)
-		}
-		this._sharedFeeds.set(id, source)
-		return source
-	}
-
-	_closeFeeds () {
-		for (const source of this._feedSources) { source.close() }
-		this._feedSources.clear()
-		this._sharedFeeds.clear()
-		this._players.clear()
+		this._send('_adoptBasicWave', [ type, wave._getTables() ])
 	}
 
 	createBuffer (numberOfChannels, length, sampleRate) {
@@ -308,4 +187,113 @@ class BaseAudioContext extends EventTarget {
 
 defineEventHandlers(BaseAudioContext.prototype, [ 'statechange' ])
 
-module.exports = { BaseAudioContext }
+class ContextRenderer extends Processor {
+	constructor ({ sampleRate, quantum, clock }) {
+		super()
+		this._sampleRate = sampleRate
+		this._quantum = quantum
+		this._clock = clock
+		this._closed = false
+		this._activeSources = new Set()
+		this._sideNodes = new Set()
+		this._graphDirty = true
+		this._order = []
+		this._feedback = []
+		this._ports = new Set()
+		this._feeds = new FeedMixer(this)
+		this._destination = null
+		this._listener = null
+	}
+
+	_ready () {
+		this._fetchText = (href) => this._host.hostRequest('fetchText', { href, context: this._rid })
+	}
+
+	get _frame () { return this._clock[CLOCK.FRAME] }
+	set _frame (frame) { this._clock[CLOCK.FRAME] = frame }
+
+	get _blockId () { return this._clock[CLOCK.BLOCK_ID] }
+	set _blockId (id) { this._clock[CLOCK.BLOCK_ID] = id }
+
+	get sampleRate () { return this._sampleRate }
+	get currentTime () { return this._frame / this._sampleRate }
+	get listener () { return this._listener }
+
+	_markClosed () {
+		if (this._closed) { return }
+		this._closed = true
+		releasePorts(this)
+		this._feeds.close()
+	}
+
+	_graphChanged () { this._graphDirty = true }
+
+	_adoptHRTF (parts) { HRTFDatabase.adopt(this._sampleRate, parts) }
+
+	_adoptBasicWave (type, tables) { PeriodicWave._adoptBasic(type, tables) }
+
+	_addSideNode (node) {
+		this._sideNodes.add(new WeakRef(node))
+		this._graphChanged()
+	}
+
+	_liveSideNodes () {
+		const nodes = []
+		for (const ref of this._sideNodes) {
+			const node = ref.deref()
+			if (node === undefined) { this._sideNodes.delete(ref) }
+			else { nodes.push(node) }
+		}
+		return nodes
+	}
+
+	_updateGraph () {
+		this._graphDirty = false
+		const plan = renderPlan([ this._destination, ...this._activeSources ], this._liveSideNodes())
+		this._order = plan.order
+		this._feedback = plan.feedback
+	}
+
+	_live (entry) {
+		if (!(entry instanceof WeakRef)) { return entry }
+		const node = entry.deref()
+		if (node === undefined) { this._graphDirty = true }
+		return node
+	}
+
+	_renderBlock () {
+		if (this._graphDirty) { this._updateGraph() }
+		this._blockId++
+		for (const entry of this._order) { this._live(entry)?._renderQuantum() }
+		for (const entry of this._feedback) { this._live(entry)?._writeFeedback() }
+		const output = this._destination._rendered
+		this._frame += this._quantum
+		return this._feeds.mixInto(output)
+	}
+
+	_feedLatency () { return 0 }
+
+	_playFeed (feed, id) {
+		if (this._closed) { return }
+		this._feeds.play(feed, id)
+	}
+
+	_stopFeed (id) { this._feeds.stop(id) }
+
+	_shareFeed (feed, id) {
+		if (this._closed) { return null }
+		return this._feeds.share(feed, id)
+	}
+
+	async addModule (source, port) {
+		await loadModule(this, source, port)
+		return snapshotRegistry(this)
+	}
+}
+
+
+module.exports = {
+	BaseAudioContext,
+	ContextRenderer,
+	LOCAL,
+}

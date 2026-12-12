@@ -6,11 +6,9 @@ const Module = require('node:module')
 const { pathToFileURL, fileURLToPath } = require('node:url')
 const { resolveObjectURL } = require('node:buffer')
 const { notSupportedError, abortError, dataCloneError } = require('../errors')
+const { MOST_POSITIVE_FLOAT } = require('../constants')
 const { detachPort } = require('../port')
 const { WorkletMessagePort, wrapPort, guarded } = require('./port')
-const { notify } = require('../remote/notify')
-
-const PROCESSOR_PORT = Symbol('processorPort')
 
 const MODULE_SYNTAX = /^\s*(?:import\s*[\w{*'"]|export\s+(?:default|const|let|var|function|class|async|\{|\*))/mu
 
@@ -47,8 +45,8 @@ const parseDescriptors = (descriptors) => {
 		if (names.has(name)) { throw notSupportedError(`duplicate parameter descriptor '${name}'`) }
 		names.add(name)
 		const defaultValue = descriptor.defaultValue === undefined ? 0 : Number(descriptor.defaultValue)
-		const minValue = descriptor.minValue === undefined ? -3.4028234663852886e38 : Number(descriptor.minValue)
-		const maxValue = descriptor.maxValue === undefined ? 3.4028234663852886e38 : Number(descriptor.maxValue)
+		const minValue = descriptor.minValue === undefined ? -MOST_POSITIVE_FLOAT : Number(descriptor.minValue)
+		const maxValue = descriptor.maxValue === undefined ? MOST_POSITIVE_FLOAT : Number(descriptor.maxValue)
 		if (minValue > maxValue) { throw new DOMException(`minValue of '${name}' is greater than maxValue`, 'InvalidStateError') }
 		if (defaultValue < minValue || defaultValue > maxValue) { throw new DOMException(`defaultValue of '${name}' is out of range`, 'InvalidStateError') }
 		const automationRate = descriptor.automationRate === undefined ? 'a-rate' : descriptor.automationRate
@@ -73,7 +71,7 @@ const registerInScope = (context, workletScope, name, Ctor, realm = workletScope
 	register(workletScope.processors, name, Ctor, workletScope.evaluating, realm)
 	if (workletScope.evaluating === null) {
 		const key = String(name)
-		notify(context, 'processorRegistered', { name: key, descriptors: workletScope.processors.get(key).descriptors }, undefined, true)
+		context._emit('processorRegistered', { name: key, descriptors: workletScope.processors.get(key).descriptors }, undefined, true)
 	}
 }
 
@@ -245,10 +243,6 @@ const getScope = (context, port = null) => {
 	return context._workletScope
 }
 
-let remoteFetch = null
-
-const setRemoteFetch = (fn) => { remoteFetch = fn }
-
 const fetchSource = async (href, context) => {
 	if (href.startsWith('blob:')) {
 		const blob = resolveObjectURL(href)
@@ -257,7 +251,7 @@ const fetchSource = async (href, context) => {
 	}
 	if (href.startsWith('data:')) { return decodeDataUrl(href) }
 	if ((/^https?:/iu).test(href)) {
-		if (remoteFetch !== null) { return remoteFetch(href, context) }
+		if (context._fetchText !== undefined) { return context._fetchText(href) }
 		const response = await context._fetch(href)
 		if (!response.ok) { throw abortError(`failed to load worklet module '${href}' (${response.status})`) }
 		return response.text()
@@ -372,6 +366,7 @@ class AudioWorklet {
 		this._loaded = new Set()
 		this._port = null
 		this._scopePort = null
+		this._sentPort = false
 	}
 
 	_openPort () {
@@ -396,27 +391,14 @@ class AudioWorklet {
 	async addModule (moduleURL) {
 		const resolved = await resolveModule(moduleURL, this._context)
 		if (this._loaded.has(resolved.href)) { return }
-		const remote = this._context._remote
-		if (remote === null) {
-			if (this._context._workletScope === undefined) {
-				const port = this._takeScopePort()
-				this._context._workletPort = this._port
-				await loadModule(this._context, resolved, port)
-			}
-			else {
-				await loadModule(this._context, resolved)
-			}
+		let port = null
+		if (!this._sentPort) {
+			this._sentPort = true
+			port = this._takeScopePort()
 		}
-		else {
-			const payload = { context: this._context, source: resolved }
-			if (!this._sentPort) {
-				this._sentPort = true
-				payload.port = this._takeScopePort()
-			}
-			const processors = await remote.request('addModule', payload)
-			const known = getRemoteProcessors(this._context)
-			for (const { name, descriptors } of processors) { known.set(name, { descriptors }) }
-		}
+		const processors = await this._context._invoke('addModule', [ resolved, port ])
+		const known = getRemoteProcessors(this._context)
+		for (const { name, descriptors } of processors) { known.set(name, { descriptors }) }
 		this._loaded.add(resolved.href)
 	}
 }
@@ -426,10 +408,9 @@ const getRemoteProcessors = (context) => {
 	return context._remoteProcessors
 }
 
-const getProcessor = (name, context = null) => {
-	if (context !== null && context._remote !== null) { return getRemoteProcessors(context).get(name) ?? null }
-	return context?._workletScope?.processors.get(name) ?? null
-}
+const getProcessor = (name, context) => getRemoteProcessors(context).get(name) ?? null
+
+const getScopeProcessor = (name, context) => context._workletScope?.processors.get(name) ?? null
 
 const withScope = (context, callback) => {
 	const previous = scope.current
@@ -493,14 +474,13 @@ const describeError = (error, entry) => {
 }
 
 module.exports = {
-	PROCESSOR_PORT,
 	getRemoteProcessors,
 	fetchSource,
-	setRemoteFetch,
 	loadModule,
 	snapshotRegistry,
 	AudioWorklet,
 	getProcessor,
+	getScopeProcessor,
 	withScope,
 	construct,
 	describeError,

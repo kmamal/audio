@@ -1,7 +1,10 @@
 const { MAX_CHANNELS } = require('./constants')
-const { AudioParam } = require('./audio-param')
-const { indexSizeError, invalidAccessError, notSupportedError, isEnum, toUnsignedLong } = require('./errors')
+const { AudioParam, ParamProcessor } = require('./audio-param')
+const { indexSizeError, invalidAccessError, notSupportedError } = require('./errors')
+const { isEnum, toUnsignedLong } = require('./validate')
 const { mixAdd, makeChannels, resizeChannels, zeroChannels } = require('./mixing')
+const { checkContext } = require('./nodes/options')
+const { Processor } = require('./render/processor')
 
 const COUNT_MODES = [ 'max', 'clamped-max', 'explicit' ]
 const INTERPRETATIONS = [ 'speakers', 'discrete' ]
@@ -9,7 +12,7 @@ const INTERPRETATIONS = [ 'speakers', 'discrete' ]
 class AudioNode extends EventTarget {
 	constructor (context, options = {}) {
 		super()
-		if (!context || typeof context !== 'object' || typeof context._renderBlock !== 'function') { throw new TypeError("context must be a BaseAudioContext") }
+		checkContext(context)
 
 		const {
 			numberOfInputs = 1,
@@ -25,6 +28,166 @@ class AudioNode extends EventTarget {
 		this._channelCount = channelCount
 		this._channelCountMode = channelCountMode
 		this._channelInterpretation = channelInterpretation
+
+		this._outputConnections = new Array(numberOfOutputs)
+		for (let i = 0; i < numberOfOutputs; i++) { this._outputConnections[i] = [] }
+	}
+
+	_create (cls, extra = {}, transfer = []) {
+		const params = {}
+		for (const [ key, value ] of Object.entries(this)) {
+			if (value instanceof AudioParam) { params[key.slice(1)] = value }
+		}
+		this._context._remote.create(this, cls, {
+			context: this._context,
+			numberOfInputs: this._numberOfInputs,
+			numberOfOutputs: this._numberOfOutputs,
+			channelCount: this._channelCount,
+			channelCountMode: this._channelCountMode,
+			channelInterpretation: this._channelInterpretation,
+			params,
+			...extra,
+		}, transfer)
+	}
+
+	_send (name, args = []) {
+		if (this._rid === undefined) { return }
+		this._ridOwner.send(this, name, args, { copyShared: true })
+	}
+
+	_params () {
+		return Object.values(this).filter((value) => value instanceof AudioParam)
+	}
+
+	get context () { return this._context }
+	get numberOfInputs () { return this._numberOfInputs }
+	get numberOfOutputs () { return this._numberOfOutputs }
+
+	get channelCount () { return this._channelCount }
+	set channelCount (rawCount) {
+		const count = toUnsignedLong(rawCount)
+		if (count < 1 || count > MAX_CHANNELS) { throw notSupportedError(`channelCount must be between 1 and ${MAX_CHANNELS}`) }
+		this._setChannelCount(count)
+		this._send('_setChannelCount', [ count ])
+	}
+
+	_setChannelCount (count) { this._channelCount = count }
+
+	get channelCountMode () { return this._channelCountMode }
+	set channelCountMode (mode) {
+		if (!isEnum(mode, COUNT_MODES)) { return }
+		this._setChannelCountMode(mode)
+		this._send('_setChannelCountMode', [ mode ])
+	}
+
+	_setChannelCountMode (mode) { this._channelCountMode = mode }
+
+	get channelInterpretation () { return this._channelInterpretation }
+	set channelInterpretation (interpretation) {
+		if (!isEnum(interpretation, INTERPRETATIONS)) { return }
+		this._setChannelInterpretation(interpretation)
+		this._send('_setChannelInterpretation', [ interpretation ])
+	}
+
+	_setChannelInterpretation (interpretation) { this._channelInterpretation = interpretation }
+
+	connect (destination, rawOutput = 0, rawInput = 0) {
+		if (!(destination instanceof AudioNode) && !(destination instanceof AudioParam)) {
+			throw new TypeError("destination must be an AudioNode or an AudioParam")
+		}
+		const output = toUnsignedLong(rawOutput)
+		const input = toUnsignedLong(rawInput)
+		if (destination._context !== this._context) { throw invalidAccessError("destination belongs to a different AudioContext") }
+		if (output >= this._numberOfOutputs) { throw indexSizeError(`output index ${rawOutput} is out of range`) }
+
+		const entries = this._outputConnections[output]
+
+		if (destination instanceof AudioParam) {
+			if (entries.some((entry) => entry.target === destination && !entry.detached)) { return undefined }
+			entries.push({ target: destination })
+			this._send('_connect', [ destination, output, null ])
+			return undefined
+		}
+
+		if (input >= destination._numberOfInputs) { throw indexSizeError(`input index ${rawInput} is out of range`) }
+
+		if (entries.some((entry) => entry.target === destination && entry.input === input && !entry.detached)) { return destination }
+		entries.push({ target: destination, input })
+		this._send('_connect', [ destination, output, input ])
+		return destination
+	}
+
+	_removeEntries (output, entries) {
+		for (const entry of entries) { this._send('_disconnect', [ entry.target, output, entry.input ?? null ]) }
+	}
+
+	disconnect (...args) {
+		if (args.length === 0) {
+			for (let o = 0; o < this._numberOfOutputs; o++) {
+				this._removeEntries(o, this._outputConnections[o])
+				this._outputConnections[o] = []
+			}
+			return
+		}
+
+		const [ first ] = args
+
+		if (!(first instanceof AudioNode) && !(first instanceof AudioParam)) {
+			const index = toUnsignedLong(first)
+			if (index >= this._numberOfOutputs) { throw indexSizeError(`output index ${first} is out of range`) }
+			this._removeEntries(index, this._outputConnections[index])
+			this._outputConnections[index] = []
+			return
+		}
+
+		const output = args.length > 1 ? toUnsignedLong(args[1]) : null
+		const input = args.length > 2 ? toUnsignedLong(args[2]) : null
+		if (output !== null && output >= this._numberOfOutputs) { throw indexSizeError(`output index ${args[1]} is out of range`) }
+		if (input !== null && first instanceof AudioNode && input >= first._numberOfInputs) { throw indexSizeError(`input index ${args[2]} is out of range`) }
+
+		let found = false
+		for (let o = 0; o < this._numberOfOutputs; o++) {
+			if (output !== null && o !== output) { continue }
+			const removed = []
+			const remaining = []
+			for (const entry of this._outputConnections[o]) {
+				if (entry.target === first && (input === null || entry.input === input)) { removed.push(entry) }
+				else { remaining.push(entry) }
+			}
+			if (removed.length > 0) { found = true }
+			this._removeEntries(o, removed)
+			this._outputConnections[o] = remaining
+		}
+
+		if (!found) { throw invalidAccessError("the given destination is not connected") }
+	}
+}
+
+class NodeProcessor extends Processor {
+	constructor (init) {
+		super()
+		const {
+			context,
+			numberOfInputs,
+			numberOfOutputs,
+			channelCount,
+			channelCountMode,
+			channelInterpretation,
+			params = {},
+		} = init
+
+		this._context = context
+		this._numberOfInputs = numberOfInputs
+		this._numberOfOutputs = numberOfOutputs
+		this._channelCount = channelCount
+		this._channelCountMode = channelCountMode
+		this._channelInterpretation = channelInterpretation
+
+		this._paramList = Object.values(params)
+		for (const [ name, param ] of Object.entries(params)) {
+			this[name] = param
+			this[`_${name}`] = param
+		}
 
 		const quantum = context._quantum
 		this._inputs = new Array(numberOfInputs)
@@ -46,84 +209,58 @@ class AudioNode extends EventTarget {
 		this._pulled = new Array(numberOfInputs)
 		for (let i = 0; i < numberOfInputs; i++) { this._pulled[i] = [] }
 
-		this._blockId = -1
-		this._busy = false
 		this._muted = false
+		this._inCycle = false
 		this._activeBlockId = -1
 		this._activeValue = false
 		this._activeBusy = false
 		this._lastActiveFrame = null
 	}
 
-	_mirrorChildren () {
-		return Object.values(this).filter((value) => value instanceof AudioParam)
-	}
+	_params () { return this._paramList }
 
 	get context () { return this._context }
-	get numberOfInputs () { return this._numberOfInputs }
-	get numberOfOutputs () { return this._numberOfOutputs }
-
-	get channelCount () { return this._channelCount }
-	set channelCount (rawCount) {
-		const count = toUnsignedLong(rawCount)
-		if (count < 1 || count > MAX_CHANNELS) { throw notSupportedError(`channelCount must be between 1 and ${MAX_CHANNELS}`) }
-		this._setChannelCount(count)
-	}
 
 	_setChannelCount (count) { this._channelCount = count }
 
-	get channelCountMode () { return this._channelCountMode }
-	set channelCountMode (mode) {
-		if (!isEnum(mode, COUNT_MODES)) { return }
-		this._setChannelCountMode(mode)
-	}
-
 	_setChannelCountMode (mode) { this._channelCountMode = mode }
-
-	get channelInterpretation () { return this._channelInterpretation }
-	set channelInterpretation (interpretation) {
-		if (!isEnum(interpretation, INTERPRETATIONS)) { return }
-		this._setChannelInterpretation(interpretation)
-	}
 
 	_setChannelInterpretation (interpretation) { this._channelInterpretation = interpretation }
 
-	connect (destination, rawOutput = 0, rawInput = 0) {
-		if (!(destination instanceof AudioNode) && !(destination instanceof AudioParam)) {
-			throw new TypeError("destination must be an AudioNode or an AudioParam")
-		}
-		const output = toUnsignedLong(rawOutput)
-		const input = toUnsignedLong(rawInput)
-		if (destination._context !== this._context) { throw invalidAccessError("destination belongs to a different AudioContext") }
-		if (output >= this._numberOfOutputs) { throw indexSizeError(`output index ${rawOutput} is out of range`) }
-
-		if (destination instanceof AudioParam) {
-			for (const record of destination._inputs) {
-				if (record.node === this && record.output === output) { return undefined }
+	_connect (target, output, input) {
+		if (target === null) { return }
+		if (input === null) {
+			for (const record of target._inputs) {
+				if (record.node === this && record.output === output) { return }
 			}
 			const record = { node: this, output }
-			destination._inputs.add(record)
-			this._outputConnections[output].push({ target: destination, record })
+			target._inputs.add(record)
+			this._outputConnections[output].push({ target, record })
 			this._context._graphChanged()
-			return undefined
+			return
 		}
 
-		if (input >= destination._numberOfInputs) { throw indexSizeError(`input index ${rawInput} is out of range`) }
-
-		const connections = destination._inputs[input]
+		const connections = target._inputs[input]
 		for (const record of connections) {
-			if (record.node === this && record.output === output) { return destination }
+			if (record.node === this && record.output === output) { return }
 		}
 		const record = { node: this, output }
 		connections.push(record)
-		this._outputConnections[output].push({ target: destination, input, record })
-		destination._onInputChanged?.()
+		this._outputConnections[output].push({ target, input, record })
+		target._onInputChanged?.()
 		this._context._graphChanged()
-		return destination
+	}
+
+	_disconnect (target, output, input) {
+		const entries = this._outputConnections[output]
+		const index = entries.findIndex((entry) => entry.target === target && (entry.input ?? null) === input)
+		if (index === -1) { return }
+		const [ entry ] = entries.splice(index, 1)
+		this._removeConnection(entry)
 	}
 
 	_removeConnection (entry) {
-		if (entry.target instanceof AudioParam) {
+		if (entry.target instanceof ParamProcessor) {
 			entry.target._inputs.delete(entry.record)
 		}
 		else {
@@ -140,55 +277,10 @@ class AudioNode extends EventTarget {
 		for (const connections of this._inputs) {
 			for (const { node } of connections) { nodes.push(node) }
 		}
-		for (const child of this._mirrorChildren()) {
-			if (!(child instanceof AudioParam)) { continue }
-			for (const { node } of child._inputs) { nodes.push(node) }
+		for (const param of this._params()) {
+			for (const { node } of param._inputs) { nodes.push(node) }
 		}
 		return nodes
-	}
-
-	disconnect (...args) {
-		if (args.length === 0) {
-			for (let o = 0; o < this._numberOfOutputs; o++) {
-				for (const entry of this._outputConnections[o]) { this._removeConnection(entry) }
-				this._outputConnections[o] = []
-			}
-			return
-		}
-
-		const [ first ] = args
-
-		if (!(first instanceof AudioNode) && !(first instanceof AudioParam)) {
-			const index = toUnsignedLong(first)
-			if (index >= this._numberOfOutputs) { throw indexSizeError(`output index ${first} is out of range`) }
-			for (const entry of this._outputConnections[index]) { this._removeConnection(entry) }
-			this._outputConnections[index] = []
-			return
-		}
-
-		const output = args.length > 1 ? toUnsignedLong(args[1]) : null
-		const input = args.length > 2 ? toUnsignedLong(args[2]) : null
-		if (output !== null && output >= this._numberOfOutputs) { throw indexSizeError(`output index ${args[1]} is out of range`) }
-		if (input !== null && first instanceof AudioNode && input >= first._numberOfInputs) { throw indexSizeError(`input index ${args[2]} is out of range`) }
-
-		let found = false
-		for (let o = 0; o < this._numberOfOutputs; o++) {
-			if (output !== null && o !== output) { continue }
-			const remaining = []
-			for (const entry of this._outputConnections[o]) {
-				const matches = entry.target === first && (input === null || entry.input === input)
-				if (matches) {
-					this._removeConnection(entry)
-					found = true
-				}
-				else {
-					remaining.push(entry)
-				}
-			}
-			this._outputConnections[o] = remaining
-		}
-
-		if (!found) { throw invalidAccessError("the given destination is not connected") }
 	}
 
 	_computedInputChannels (connections) {
@@ -199,34 +291,15 @@ class AudioNode extends EventTarget {
 		return max
 	}
 
-	_pull (output = 0) {
-		const context = this._context
-		if (this._blockId === context._blockId) { return this._outputs[output] }
-
-		if (this._muted) {
-			this._blockId = context._blockId
-			for (const channels of this._outputs) { zeroChannels(channels) }
-			return this._outputs[output]
-		}
-
-		if (this._busy) { return this._cycleOutput(output) }
-
-		this._busy = true
-		try {
+	_renderQuantum () {
+		if (!this._muted) {
 			this._render()
+			return
 		}
-		finally {
-			this._busy = false
-		}
-		this._blockId = context._blockId
-		return this._outputs[output]
+		for (const channels of this._outputs) { zeroChannels(channels) }
 	}
 
-	_cycleOutput (output) {
-		const channels = this._outputs[output]
-		zeroChannels(channels)
-		return channels
-	}
+	_writeFeedback () {}
 
 	_render () {
 		this._gatherInputs()
@@ -241,7 +314,7 @@ class AudioNode extends EventTarget {
 			pulled.length = connections.length
 			for (let c = 0; c < connections.length; c++) {
 				const { node, output } = connections[c]
-				pulled[c] = node._pull(output)
+				pulled[c] = node._outputs[output]
 			}
 
 			const count = this._computedInputChannels(connections)
@@ -323,4 +396,9 @@ class AudioNode extends EventTarget {
 	}
 }
 
-module.exports = { AudioNode }
+module.exports = {
+	AudioNode,
+	NodeProcessor,
+	COUNT_MODES,
+	INTERPRETATIONS,
+}

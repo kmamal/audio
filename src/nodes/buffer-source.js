@@ -1,9 +1,15 @@
-const { AudioScheduledSourceNode } = require('./scheduled-source')
+const { AudioScheduledSourceNode, ScheduledSourceProcessor } = require('./scheduled-source')
 const { AudioParam, defineParamAccessors } = require('../audio-param')
 const { AudioBuffer } = require('../audio-buffer')
-const { invalidStateError, checkFinite } = require('../errors')
+const { invalidStateError } = require('../errors')
+const { checkFinite } = require('../validate')
 const { checkOptions } = require('./options')
-const { created } = require('../remote/client')
+
+const checkNonNegative = (value, name) => {
+	const number = checkFinite(value, name)
+	if (number < 0) { throw new RangeError(`${name} must be non-negative`) }
+	return number
+}
 
 class AudioBufferSourceNode extends AudioScheduledSourceNode {
 	constructor (context, rawOptions) {
@@ -24,26 +30,34 @@ class AudioBufferSourceNode extends AudioScheduledSourceNode {
 		if (options.playbackRate !== undefined) { this.playbackRate.value = options.playbackRate }
 		if (options.detune !== undefined) { this.detune.value = options.detune }
 
-		this._offset = 0
-		this._duration = null
-		this._position = null
-		this._startOffset = 0
-		this._elapsed = 0
-		this._enteredLoop = false
-		this._data = null
-
 		if (options.buffer !== undefined) { this.buffer = options.buffer }
-		created(context, this, 'AudioBufferSourceNode', [ context, rawOptions ])
+		this._create('AudioBufferSourceProcessor', {
+			buffer: this._buffer,
+			loop: this._loop,
+			loopStart: this._loopStart,
+			loopEnd: this._loopEnd,
+		})
 	}
 
+	_sendLoop () { this._send('_setLoop', [ this._loop, this._loopStart, this._loopEnd ]) }
+
 	get loop () { return this._loop }
-	set loop (value) { this._loop = Boolean(value) }
+	set loop (value) {
+		this._loop = Boolean(value)
+		this._sendLoop()
+	}
 
 	get loopStart () { return this._loopStart }
-	set loopStart (value) { this._loopStart = checkFinite(value, 'loopStart') }
+	set loopStart (value) {
+		this._loopStart = checkFinite(value, 'loopStart')
+		this._sendLoop()
+	}
 
 	get loopEnd () { return this._loopEnd }
-	set loopEnd (value) { this._loopEnd = checkFinite(value, 'loopEnd') }
+	set loopEnd (value) {
+		this._loopEnd = checkFinite(value, 'loopEnd')
+		this._sendLoop()
+	}
 
 	get buffer () { return this._buffer }
 	set buffer (buffer) {
@@ -51,22 +65,55 @@ class AudioBufferSourceNode extends AudioScheduledSourceNode {
 		if (buffer !== null && this._bufferSet) { throw invalidStateError("buffer has already been set") }
 		if (buffer !== null) { this._bufferSet = true }
 		this._buffer = buffer
-		if (buffer !== null && this._started) { this._data = buffer._acquire(this._context._remote === null) }
+		if (buffer !== null && this._started) { buffer._acquire() }
+		this._send('_setBuffer', [ buffer ])
 	}
 
 	start (when, offset, duration) {
-		if (offset !== undefined) {
-			const value = checkFinite(offset, 'offset')
-			if (value < 0) { throw new RangeError("offset must be non-negative") }
-			this._offset = value
-		}
-		if (duration !== undefined) {
-			const value = checkFinite(duration, 'duration')
-			if (value < 0) { throw new RangeError("duration must be non-negative") }
-			this._duration = value
-		}
-		super.start(when === undefined ? 0 : when)
-		if (this._buffer !== null) { this._data = this._buffer._acquire(this._context._remote === null) }
+		const startOffset = offset === undefined ? 0 : checkNonNegative(offset, 'offset')
+		const startDuration = duration === undefined ? null : checkNonNegative(duration, 'duration')
+		if (this._started) { throw invalidStateError("start() may only be called once") }
+		const time = when === undefined ? 0 : checkNonNegative(when, 'when')
+		this._started = true
+		this._buffer?._acquire()
+		this._send('start', [ time, startOffset, startDuration ])
+	}
+}
+
+defineParamAccessors(AudioBufferSourceNode, [ 'playbackRate', 'detune' ])
+
+class AudioBufferSourceProcessor extends ScheduledSourceProcessor {
+	constructor (init) {
+		super(init)
+		this._buffer = init.buffer
+		this._loop = init.loop
+		this._loopStart = init.loopStart
+		this._loopEnd = init.loopEnd
+		this._offset = 0
+		this._duration = null
+		this._position = null
+		this._startOffset = 0
+		this._elapsed = 0
+		this._enteredLoop = false
+		this._data = null
+	}
+
+	_setLoop (loop, loopStart, loopEnd) {
+		this._loop = loop
+		this._loopStart = loopStart
+		this._loopEnd = loopEnd
+	}
+
+	_setBuffer (buffer) {
+		this._buffer = buffer
+		if (buffer !== null && this._started) { this._data = buffer._channels }
+	}
+
+	start (time, offset, duration) {
+		this._offset = offset
+		this._duration = duration
+		super.start(time)
+		if (this._buffer !== null) { this._data = this._buffer._channels }
 	}
 
 	_process () {
@@ -185,6 +232,7 @@ class AudioBufferSourceNode extends AudioScheduledSourceNode {
 	}
 }
 
-defineParamAccessors(AudioBufferSourceNode, [ 'playbackRate', 'detune' ])
-
-module.exports = { AudioBufferSourceNode }
+module.exports = {
+	AudioBufferSourceNode,
+	AudioBufferSourceProcessor,
+}

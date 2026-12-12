@@ -1,9 +1,9 @@
-const { AudioScheduledSourceNode } = require('./scheduled-source')
+const { AudioScheduledSourceNode, ScheduledSourceProcessor } = require('./scheduled-source')
 const { AudioParam, defineParamAccessors } = require('../audio-param')
 const { PeriodicWave, TABLE_SIZE, NUM_TABLES } = require('../periodic-wave')
-const { invalidStateError, checkEnum, isEnum } = require('../errors')
+const { invalidStateError } = require('../errors')
+const { checkEnum, isEnum } = require('../validate')
 const { applyChannelOptions, applyParamOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 const TYPES = [ 'sine', 'square', 'sawtooth', 'triangle', 'custom' ]
 
@@ -30,15 +30,13 @@ class OscillatorNode extends AudioScheduledSourceNode {
 
 		this._type = 'sine'
 		this._wave = null
-		this._phase = 0
-		this._selection = { f: 0, blend: 0, a: null, b: null, silent: false }
 
 		applyChannelOptions(this, options)
 		applyParamOptions(this, options, [ 'frequency', 'detune' ])
 
 		if (options.periodicWave !== undefined) { this.setPeriodicWave(options.periodicWave) }
 		else if (options.type !== undefined) { this.type = checkEnum(options.type, TYPES, 'type') }
-		created(context, this, 'OscillatorNode', [ context, rawOptions ])
+		this._create('OscillatorProcessor', { type: this._type, wave: this._type === 'custom' ? this._wave : null })
 	}
 
 	get type () { return this._type }
@@ -48,13 +46,32 @@ class OscillatorNode extends AudioScheduledSourceNode {
 		this._type = type
 		this._wave = type === 'sine' ? null : PeriodicWave._basic(type)
 		if (this._wave !== null) { this._context._prepareWave(type, this._wave) }
+		this._send('_setType', [ type ])
 	}
 
 	setPeriodicWave (wave) {
 		if (!(wave instanceof PeriodicWave)) { throw new TypeError("setPeriodicWave() needs a PeriodicWave") }
 		this._type = 'custom'
 		this._wave = wave
+		this._send('_setWave', [ wave ])
 	}
+}
+
+defineParamAccessors(OscillatorNode, [ 'frequency', 'detune' ])
+
+const basicTables = (type) => type === 'sine' ? null : PeriodicWave._basic(type)._getTables()
+
+class OscillatorProcessor extends ScheduledSourceProcessor {
+	constructor (init) {
+		super(init)
+		this._tables = init.type === 'custom' ? init.wave._tables : basicTables(init.type)
+		this._phase = 0
+		this._selection = { f: 0, blend: 0, a: null, b: null, silent: false }
+	}
+
+	_setType (type) { this._tables = basicTables(type) }
+
+	_setWave (wave) { this._tables = wave._tables }
 
 	_process () {
 		const context = this._context
@@ -78,8 +95,7 @@ class OscillatorNode extends AudioScheduledSourceNode {
 		const detuneConstant = this.detune._isConstant()
 		const detuneScale = 2 ** (detune[0] / 1200)
 		const first = Math.max(Math.ceil(this._startFrame - blockStart), 0)
-		const wave = this._wave
-		const tables = wave === null ? null : wave._getTables()
+		const tables = this._tables
 		const constant = detuneConstant && this.frequency._isConstant()
 
 		let phase = this._phase
@@ -148,6 +164,7 @@ class OscillatorNode extends AudioScheduledSourceNode {
 	}
 }
 
-defineParamAccessors(OscillatorNode, [ 'frequency', 'detune' ])
-
-module.exports = { OscillatorNode }
+module.exports = {
+	OscillatorNode,
+	OscillatorProcessor,
+}

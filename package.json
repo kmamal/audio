@@ -40,8 +40,8 @@
     "wpt-realtime": "node wpt/run.mjs --realtime"
   },
   "dependencies": {
-    "@kmamal/media-decoders": "0.1.5",
-    "@kmamal/media-elements": "0.0.3",
+    "@kmamal/media-decoders": "0.1.6",
+    "@kmamal/media-elements": "0.0.4",
     "@kmamal/sdl": "1.0.0-12"
   },
   "devDependencies": {

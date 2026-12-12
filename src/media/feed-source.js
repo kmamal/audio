@@ -1,12 +1,11 @@
 const { createAudioFeedPlayer } = require('@kmamal/media-elements')
 const { resizeChannels } = require('../mixing')
-const { remoteSide } = require('../remote/notify')
 
 const MAX_CHANNELS = 8
 
 class FeedSource {
 	constructor (feed, context, options) {
-		this._reader = createAudioFeedPlayer(feed, { ...options, sampleRate: context.sampleRate, reserved: remoteSide() })
+		this._reader = createAudioFeedPlayer(feed, { ...options, sampleRate: context.sampleRate, reserved: true })
 		this._channels = []
 		this._views = []
 		this._blockId = -1

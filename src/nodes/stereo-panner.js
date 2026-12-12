@@ -1,8 +1,7 @@
-const { AudioNode } = require('../audio-node')
+const { AudioNode, NodeProcessor } = require('../audio-node')
 const { AudioParam, defineParamAccessors } = require('../audio-param')
 const { notSupportedError } = require('../errors')
 const { applyChannelOptions, applyParamOptions, checkOptions } = require('./options')
-const { created } = require('../remote/client')
 
 const HALF_PI = Math.PI / 2
 
@@ -13,7 +12,7 @@ class StereoPannerNode extends AudioNode {
 		this._pan = new AudioParam(context, { name: 'StereoPannerNode.pan', defaultValue: 0, minValue: -1, maxValue: 1 })
 		applyChannelOptions(this, options)
 		applyParamOptions(this, options, [ 'pan' ])
-		created(context, this, 'StereoPannerNode', [ context, rawOptions ])
+		this._create('StereoPannerProcessor')
 	}
 
 	_setChannelCount (count) {
@@ -25,7 +24,11 @@ class StereoPannerNode extends AudioNode {
 		if (mode === 'max') { throw notSupportedError("StereoPannerNode does not support channelCountMode 'max'") }
 		this._channelCountMode = mode
 	}
+}
 
+defineParamAccessors(StereoPannerNode, [ 'pan' ])
+
+class StereoPannerProcessor extends NodeProcessor {
 	_process (inputs) {
 		const input = inputs[0]
 		const N = this._context._quantum
@@ -97,6 +100,7 @@ class StereoPannerNode extends AudioNode {
 	}
 }
 
-defineParamAccessors(StereoPannerNode, [ 'pan' ])
-
-module.exports = { StereoPannerNode }
+module.exports = {
+	StereoPannerNode,
+	StereoPannerProcessor,
+}

@@ -1,5 +1,6 @@
+const predecessors = (node) => node._predecessors()
 
-const stronglyConnectedComponents = (roots) => {
+const stronglyConnectedComponents = (roots, edges = predecessors) => {
 	const index = new Map()
 	const low = new Map()
 	const onStack = new Set()
@@ -18,7 +19,7 @@ const stronglyConnectedComponents = (roots) => {
 				counter++
 				stack.push(node)
 				onStack.add(node)
-				frame.edges = node._predecessors()
+				frame.edges = edges(node)
 			}
 
 			if (frame.position < frame.edges.length) {
@@ -58,4 +59,54 @@ const stronglyConnectedComponents = (roots) => {
 	return components
 }
 
-module.exports = { stronglyConnectedComponents }
+const isCyclic = (component, edges) => component.length > 1 || edges(component[0]).includes(component[0])
+
+const reachable = (roots) => {
+	const seen = new Set(roots)
+	const stack = [ ...roots ]
+	while (stack.length > 0) {
+		for (const node of stack.pop()._predecessors()) {
+			if (seen.has(node)) { continue }
+			seen.add(node)
+			stack.push(node)
+		}
+	}
+	return seen
+}
+
+const renderPlan = (strongRoots, weakRoots) => {
+	const order = []
+	const feedback = []
+	const place = (nodes, muted) => {
+		for (const node of nodes) {
+			node._muted = muted
+			node._inCycle = false
+			order.push(node)
+		}
+	}
+
+	for (const component of stronglyConnectedComponents([ ...strongRoots, ...weakRoots ])) {
+		if (!isCyclic(component, predecessors)) {
+			place(component, false)
+			continue
+		}
+		const breakers = component.filter((node) => node._breaksCycles)
+		if (breakers.length === 0) {
+			place(component, true)
+			continue
+		}
+		const members = new Set(component)
+		const inner = (node) => node._breaksCycles ? [] : node._predecessors().filter((other) => members.has(other))
+		for (const sub of stronglyConnectedComponents(component, inner)) {
+			place(sub, isCyclic(sub, inner))
+		}
+		for (const node of breakers) { node._inCycle = true }
+		feedback.push(...breakers)
+	}
+
+	const strong = reachable(strongRoots)
+	const hold = (node) => strong.has(node) ? node : new WeakRef(node)
+	return { order: order.map(hold), feedback: feedback.map(hold) }
+}
+
+module.exports = { stronglyConnectedComponents, renderPlan }

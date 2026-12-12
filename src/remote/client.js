@@ -1,7 +1,8 @@
 const Path = require('node:path')
+const Timers = require('node:timers')
 const { Worker } = require('node:worker_threads')
-const { rendersLocally, defaultFetch } = require('../config')
-const { REF, walk } = require('./tree')
+const { defaultFetch } = require('../config')
+const { REF } = require('./shared')
 const { snapshot, hasSnapshot, onRemote } = require('./snapshots')
 
 const PASS_THROUGH = [ Date, RegExp, Map, Set, Error, Blob ]
@@ -37,17 +38,48 @@ const copyView = (view) => {
 	return new Ctor(view)
 }
 
+class WorkerChannel {
+	constructor (client) {
+		this._worker = new Worker(Path.join(__dirname, '../render/worker.js'), { execArgv: WORKER_ARGV })
+		this._worker.on('message', (messages) => { client._receiveAll(messages) })
+		this._worker.on('error', (error) => { client._fail(error) })
+		this._worker.on('exit', (code) => { client._fail(new Error(`exited with code ${code}`)) })
+		this._worker.unref()
+	}
+
+	postMessage (messages, transfer) { this._worker.postMessage(messages, transfer) }
+
+	ref () { this._worker.ref() }
+
+	unref () { this._worker.unref() }
+
+	terminate () { return this._worker.terminate() }
+}
+
+class LocalChannel {
+	constructor (client) {
+		const { RenderHost } = require('../render/host')
+		this._host = new RenderHost((messages, transfer) => { client._receiveAll(structuredClone(messages, { transfer })) })
+		this._timer = null
+	}
+
+	lookup (id) { return this._host.lookup(id) }
+
+	postMessage (messages, transfer) { this._host.receive(structuredClone(messages, { transfer })) }
+
+	ref () { this._timer = Timers.setInterval(() => {}, 2 ** 30) }
+
+	unref () {
+		Timers.clearInterval(this._timer)
+		this._timer = null
+	}
+}
+
 class Client {
-	constructor () {
-		this._worker = new Worker(Path.join(__dirname, 'render-worker.js'), { execArgv: WORKER_ARGV })
+	constructor (Channel) {
 		this._referenced = false
 		this._failed = false
-		this._worker.on('message', (messages) => {
-			for (const message of messages) { this._receive(message) }
-		})
-		this._worker.on('error', (error) => { this._fail(error) })
-		this._worker.on('exit', (code) => { this._fail(new Error(`exited with code ${code}`)) })
-		this._worker.unref()
+		this._channel = new Channel(this)
 
 		this._queue = []
 		this._transfer = []
@@ -88,25 +120,18 @@ class Client {
 		return id
 	}
 
-	created (object, cls, args, extra = null, { copyShared = true } = {}) {
-		const transfer = []
-		const encoded = this._encode(args, transfer, copyShared)
-		const nodes = walk(object)
-		const ids = nodes.map((node) => this._register(node))
-		const shared = nodes.map((node) => node._shared ?? null)
-		if (extra?.port) { transfer.push(extra.port) }
-		this._push({ t: 'new', cls, args: encoded, ids, shared, extra }, transfer)
+	create (object, cls, init, transfer = []) {
+		const encoded = this._encode(init, transfer)
+		const id = this._register(object)
+		this._push({ t: 'new', cls, id, init: encoded }, transfer)
+		return id
 	}
 
 	ref (object) {
 		if (this.owns(object)) { return object._rid }
 		if (!hasSnapshot(object)) { return null }
-		const { cls, args } = snapshot(object)
-		const transfer = []
-		const encoded = this._encode(args, transfer)
-		const id = this._register(object)
-		this._push({ t: 'new', cls, args: encoded, ids: [ id ], shared: [ null ], extra: null }, transfer)
-		return id
+		const { cls, init } = snapshot(object)
+		return this.create(object, cls, init)
 	}
 
 	send (object, name, args = [], { copyShared = false } = {}) {
@@ -143,8 +168,8 @@ class Client {
 		const wanted = !this._failed && (this._refs.size > 0 || this._refRequests > 0 || (this._hostRequests ?? 0) > 0)
 		if (wanted === this._referenced) { return }
 		this._referenced = wanted
-		if (wanted) { this._worker.ref() }
-		else { this._worker.unref() }
+		if (wanted) { this._channel.ref() }
+		else { this._channel.unref() }
 	}
 
 	_push (op, transfer = []) {
@@ -163,7 +188,11 @@ class Client {
 		const transfer = this._transfer
 		this._queue = []
 		this._transfer = []
-		this._worker.postMessage(queue, transfer)
+		this._channel.postMessage(queue, transfer)
+	}
+
+	_receiveAll (messages) {
+		for (const message of messages) { this._receive(message) }
 	}
 
 	_receive (message) {
@@ -241,23 +270,18 @@ class Client {
 	}
 }
 
-let client = null
+let workerClient = null
+let localClient = null
 
-const getClient = () => {
-	if (rendersLocally()) { return null }
-	if (client === null || client._failed) { client = new Client() }
-	return client
-}
-
-const currentClient = () => client
-
-const created = (context, object, cls, args, extra, options) => {
-	const remote = context._remote
-	if (remote) { remote.created(object, cls, args, extra, options) }
+const getClient = (local = false) => {
+	if (local) {
+		localClient ??= new Client(LocalChannel)
+		return localClient
+	}
+	if (workerClient === null || workerClient._failed) { workerClient = new Client(WorkerChannel) }
+	return workerClient
 }
 
 module.exports = {
 	getClient,
-	currentClient,
-	created,
 }
