@@ -1,4 +1,4 @@
-const { MediaStream, MediaStreamTrack, endMediaStreamTrack } = require('@kmamal/media-elements')
+const { MediaStream, MediaStreamTrack, _endMediaStreamTrack } = require('@kmamal/media-elements')
 const { notFoundError, notSupportedError, abortError } = require('../errors')
 const { defineEventHandlers, queueTask } = require('../events')
 const Decoders = require('@kmamal/media-decoders')
@@ -73,7 +73,7 @@ class RecordingSource {
 
 	_lost () {
 		this._close()
-		for (const track of this._tracks) { endMediaStreamTrack(track) }
+		for (const track of this._tracks) { _endMediaStreamTrack(track) }
 	}
 
 	onTrackAdded (track) { this._tracks.add(track) }
@@ -168,7 +168,7 @@ class MediaDevices extends EventTarget {
 		catch (error) {
 			throw abortError(error.message)
 		}
-		const track = new MediaStreamTrack({
+		const track = MediaStreamTrack._create({
 			kind: 'audio',
 			label: device?.name ?? 'Default',
 			source,

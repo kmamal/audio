@@ -1,4 +1,4 @@
-const { reserveAudioFeedPlayer } = require('@kmamal/media-elements')
+const { _reserveAudioFeedPlayer } = require('@kmamal/media-elements')
 const { invalidStateError, notFoundError } = require('../errors')
 
 const holders = new WeakMap()
@@ -29,7 +29,7 @@ const reserveShared = (context, feed, id) => {
 	}
 	if (reserved.has(id)) { return }
 	reserved.add(id)
-	reserveAudioFeedPlayer(feed)
+	_reserveAudioFeedPlayer(feed)
 }
 
 const outputs = new Map()

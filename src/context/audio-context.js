@@ -1,4 +1,4 @@
-const { reserveAudioFeedPlayer } = require('@kmamal/media-elements')
+const { _reserveAudioFeedPlayer } = require('@kmamal/media-elements')
 const { BaseAudioContext, ContextRenderer, LOCAL } = require('./base')
 const { findDevice } = require('../sink/sdl')
 const { RenderDriver } = require('./render-driver')
@@ -203,7 +203,7 @@ class AudioContext extends BaseAudioContext {
 	_playFeed (feed, id) {
 		if (this._target === 'closed' || this._feedIds.has(id)) { return }
 		this._feedIds.add(id)
-		reserveAudioFeedPlayer(feed)
+		_reserveAudioFeedPlayer(feed)
 		this._send('_playFeed', [ feed, id ])
 	}
 

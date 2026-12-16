@@ -5,7 +5,7 @@ const MAX_CHANNELS = 8
 
 class FeedSource {
 	constructor (feed, context, options) {
-		this._reader = createAudioFeedPlayer(feed, { ...options, sampleRate: context.sampleRate, reserved: true })
+		this._reader = createAudioFeedPlayer(feed, { ...options, sampleRate: context.sampleRate, _reserved: true })
 		this._channels = []
 		this._views = []
 		this._blockId = -1

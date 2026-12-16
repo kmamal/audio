@@ -43,7 +43,7 @@ const runWorker = () => {
 			if (selector === 'canvas') {
 				return {
 					getContext: () => null,
-					captureStream: () => new audio.MediaStream([ new audio.MediaStreamTrack({ kind: 'video' }) ]),
+					captureStream: () => new audio.MediaStream([ audio.MediaStreamTrack._create({ kind: 'video' }) ]),
 				}
 			}
 			const match = (/^script#(.+)$/u).exec(selector)

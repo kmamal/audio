@@ -163,7 +163,7 @@ class MediaStreamAudioDestinationNode extends AudioNode {
 		const owned = Decoders.createAudioFeed()
 		destinationFeeds.register(this, owned)
 		const feed = owned.buffer
-		this._track = new MediaStreamTrack({ kind: 'audio', label: 'MediaStreamAudioDestinationNode', source: this, feed })
+		this._track = MediaStreamTrack._create({ kind: 'audio', label: 'MediaStreamAudioDestinationNode', source: this, feed })
 		this._stream = new MediaStream([ this._track ])
 		applyChannelOptions(this, options)
 		this._create('StreamDestinationProcessor', { feed })

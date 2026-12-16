@@ -47,7 +47,7 @@ let processors = null
 const FACTORIES = {
 	MediaStream: ({ tracks }) => new MediaStream(tracks.filter((track) => track !== null)),
 	MediaStreamTrack: ({ init, state }) => {
-		const track = new MediaStreamTrack({ ...init, enabled: state.enabled, readyState: state.readyState })
+		const track = MediaStreamTrack._create({ ...init, enabled: state.enabled, readyState: state.readyState })
 		track._feedId = state.feedId
 		return track
 	},

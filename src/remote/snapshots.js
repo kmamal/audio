@@ -1,4 +1,4 @@
-const { MediaStream, MediaStreamTrack, endMediaStreamTrack } = require('@kmamal/media-elements')
+const { MediaStream, MediaStreamTrack, _endMediaStreamTrack } = require('@kmamal/media-elements')
 const { feedId } = require('../media/feeds')
 
 const HOOKS = [
@@ -21,7 +21,7 @@ const HOOKS = [
 				},
 			}),
 			onRemote: (track, type) => {
-				if (type === 'ended') { endMediaStreamTrack(track) }
+				if (type === 'ended') { _endMediaStreamTrack(track) }
 			},
 			methods: [ 'stop' ],
 			setters: [ 'enabled' ],
