@@ -42,7 +42,7 @@
   "dependencies": {
     "@kmamal/media-decoders": "0.1.7",
     "@kmamal/media-elements": "0.0.5",
-    "@kmamal/sdl": "1.0.0-12"
+    "@kmamal/sdl": "1.0.0-14"
   },
   "devDependencies": {
     "@kmamal/testing": "0.0.34"
