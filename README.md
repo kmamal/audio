@@ -12,14 +12,9 @@ Supported formats are the ones that the installed [`@kmamal/media-decoders`](htt
 npm install @kmamal/audio
 ```
 
-Future versions of npm will require you to approve scripts before they run.
-This package depends on `@kmamal/sdl` and `@kmamal/media-decoders`, both of which come with prebuilt binaries.
-Approve the scripts of both with:
-
-```sh
-npm install-scripts approve @kmamal/sdl
-npm install-scripts approve @kmamal/media-decoders
-```
+This package depends on `@kmamal/sdl` and `@kmamal/media-decoders`, both of which come with prebuilt binaries in a separate package for each platform, which npm installs automatically as optional dependencies.
+No install scripts run, so there is nothing to approve.
+Don't install with `--omit=optional`, since that leaves out the binaries.
 
 ## Examples
 
