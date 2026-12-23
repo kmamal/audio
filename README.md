@@ -13,7 +13,7 @@ npm install @kmamal/audio
 ```
 
 This package depends on `@kmamal/sdl` and `@kmamal/media-decoders`, both of which come with prebuilt binaries in a separate package for each platform, which npm installs automatically as optional dependencies.
-No install scripts run, so there is nothing to approve.
+On a platform without prebuilt binaries, build them from source by following the instructions of [`@kmamal/sdl`](https://github.com/kmamal/node-sdl/blob/master/docs/building-from-source.md) and [`@kmamal/media-decoders`](https://github.com/kmamal/media-decoders/blob/main/docs/building-from-source.md).
 Don't install with `--omit=optional`, since that leaves out the binaries.
 
 ## Examples
